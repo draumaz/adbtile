@@ -62,4 +62,7 @@ without one, `assembleRelease` makes an unsigned APK. Debug builds install as
 
 Tested on a Pixel Watch 2 (Wear OS 6, API 37).
 
-The robot is the Material Symbols "adb" icon, under the Apache License 2.0.
+## License
+
+ADB Tile is free software, licensed under the GNU General Public License v3.0 or later. See
+[LICENSE](LICENSE). The robot is the Material Symbols "adb" icon, under the Apache License 2.0.
