@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ADB Tile</string>
+    <string name="tile_label">Wireless debugging</string>
+    <string name="tile_description">Turn wireless debugging on and off</string>
+    <string name="channel_name">Wireless debugging</string>
+</resources>
