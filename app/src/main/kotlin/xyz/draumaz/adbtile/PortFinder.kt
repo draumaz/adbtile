@@ -3,7 +3,6 @@ package xyz.draumaz.adbtile
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -57,10 +56,7 @@ class PortFinder(private val ctx: Context, private val onChange: (Int?) -> Unit)
         running = false
         main.removeCallbacks(retry)
         stopDiscovery()
-        val nsd = nsd
-        if (nsd != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            watches.values.forEach { runCatching { nsd.unregisterServiceInfoCallback(it) } }
-        }
+        nsd?.let { nsd -> watches.values.forEach { runCatching { nsd.unregisterServiceInfoCallback(it) } } }
         watches.clear()
         ours = null
     }
@@ -95,29 +91,19 @@ class PortFinder(private val ctx: Context, private val onChange: (Int?) -> Unit)
         if (!running) return
         val nsd = nsd ?: return
         val name = info.serviceName
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            if (name in watches) return
-            val cb = object : NsdManager.ServiceInfoCallback {
-                override fun onServiceUpdated(resolved: NsdServiceInfo) =
-                    consider(name, resolved.hostAddresses.mapNotNull { it.hostAddress }, resolved.port)
-                override fun onServiceLost() = lost(name)
-                override fun onServiceInfoCallbackRegistrationFailed(code: Int) {
-                    main.post { watches.remove(name) }
-                }
-                override fun onServiceInfoCallbackUnregistered() {}
+        if (name in watches) return
+        val cb = object : NsdManager.ServiceInfoCallback {
+            override fun onServiceUpdated(resolved: NsdServiceInfo) =
+                consider(name, resolved.hostAddresses.mapNotNull { it.hostAddress }, resolved.port)
+            override fun onServiceLost() = lost(name)
+            override fun onServiceInfoCallbackRegistrationFailed(code: Int) {
+                main.post { watches.remove(name) }
             }
-            watches[name] = cb
-            runCatching { nsd.registerServiceInfoCallback(info, executor, cb) }
-                .onFailure { watches.remove(name) }
-        } else {
-            @Suppress("DEPRECATION")
-            nsd.resolveService(info, object : NsdManager.ResolveListener {
-                override fun onServiceResolved(resolved: NsdServiceInfo) {
-                    main.post { consider(name, listOfNotNull(resolved.host?.hostAddress), resolved.port) }
-                }
-                override fun onResolveFailed(info: NsdServiceInfo, code: Int) {}
-            })
+            override fun onServiceInfoCallbackUnregistered() {}
         }
+        watches[name] = cb
+        runCatching { nsd.registerServiceInfoCallback(info, executor, cb) }
+            .onFailure { watches.remove(name) }
     }
 
     /** Runs on the main thread. Keeps the advertisement if it's this watch's own. */
@@ -158,9 +144,7 @@ class PortFinder(private val ctx: Context, private val onChange: (Int?) -> Unit)
 
     private fun dropWatch(name: String) {
         val cb = watches.remove(name) ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            runCatching { nsd?.unregisterServiceInfoCallback(cb) }
-        }
+        runCatching { nsd?.unregisterServiceInfoCallback(cb) }
     }
 
     private companion object {

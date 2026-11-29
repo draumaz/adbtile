@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import androidx.annotation.OptIn
 import androidx.concurrent.futures.CallbackToFutureAdapter
 import androidx.wear.protolayout.ActionBuilders
 import androidx.wear.protolayout.ColorBuilders
@@ -19,6 +20,7 @@ import androidx.wear.protolayout.TimelineBuilders
 import androidx.wear.protolayout.TypeBuilders
 import androidx.wear.protolayout.expression.AnimationParameterBuilders
 import androidx.wear.protolayout.expression.DynamicBuilders
+import androidx.wear.protolayout.expression.ProtoLayoutExperimental
 import androidx.wear.protolayout.material3.MaterialScope
 import androidx.wear.protolayout.material3.Typography
 import androidx.wear.protolayout.material3.materialScope
@@ -195,6 +197,7 @@ class AdbTileService : TileService() {
      * One line of text, kept inside a width that clears the round screen's edges. With [fades],
      * a change of text fades the old line out and the new one in, rather than swapping.
      */
+    @OptIn(markerClass = [ProtoLayoutExperimental::class]) // content-update fades
     private fun MaterialScope.label(
         s: String,
         width: DimensionBuilders.DpProp,
