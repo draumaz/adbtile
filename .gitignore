@@ -6,3 +6,4 @@ local.properties
 
 # Release signing credentials
 keystore.properties
+release/
