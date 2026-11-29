@@ -60,7 +60,7 @@ without one, `assembleRelease` makes an unsigned APK. Debug builds install as
 - Updating the app picks the session back up if debugging was on, so reinstalling while you work
   on it doesn't drop your connection.
 
-Tested on a Pixel Watch 2 (Wear OS 6, API 37).
+Needs Wear OS 5 (API 34) or newer. Tested on a Pixel Watch 2 (Wear OS 6, API 37).
 
 ## License
 
