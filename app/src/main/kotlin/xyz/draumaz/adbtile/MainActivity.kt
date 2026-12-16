@@ -107,6 +107,15 @@ private fun StatusScreen() {
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
+            if (phase == Phase.ON) {
+                item {
+                    Text(
+                        "Turns off automatically after 5 minutes with no ADB activity.",
+                        textAlign = TextAlign.Center,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
             item {
                 if (phase == Phase.OFF) {
                     Button(

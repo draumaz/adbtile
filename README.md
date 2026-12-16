@@ -21,6 +21,9 @@ when you start working, and tap it again when you're done.
   has connected before, adb usually finds the watch by itself.
 - **Tap it again to turn it off.** Wi-Fi is released, so the watch goes back to talking to your
   phone over Bluetooth only.
+- **If you forget, it turns itself off.** After five minutes without wireless ADB activity,
+  the session ends and Wi-Fi is released. Substantive traffic to adbd (installs, shells,
+  logcat) resets the timer; an idle connected computer does not.
 - If debugging gets turned off some other way, like in Developer options or by Wi-Fi dropping,
   the tile notices and updates.
 
