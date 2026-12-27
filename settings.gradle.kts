@@ -24,3 +24,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "adbtile"
 include(":app")
+include(":phone")

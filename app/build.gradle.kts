@@ -11,7 +11,10 @@ val keystoreProps = Properties().apply {
 }
 val hasReleaseKey = keystoreProps.getProperty("storeFile") != null
 
+
 android {
+    sourceSets["main"].kotlin.directories.add("../shared/src/main/kotlin")
+    sourceSets["main"].res.directories.add("../shared/src/main/res")
     namespace = "xyz.draumaz.adbtile"
     compileSdk {
         version = release(37) { minorApiLevel = 2 }

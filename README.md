@@ -4,7 +4,69 @@
 
 # ADB Tile
 
-A Wear OS tile with one big button that turns wireless debugging on and off.
+Toggle wireless ADB debugging from Android Quick Settings or a Wear OS tile.
+Each app controls the device it runs on. You can use either one independently.
+
+## One-time permissions
+
+Install ADB Tile on each device you want to control. Use a computer with Android SDK
+Platform-Tools installed and run `adb devices -l`. Check that your device is listed as
+`device`. If more than one is connected, replace `adb shell` with `adb -s SERIAL shell`
+and `adb install` with `adb -s SERIAL install`, using the serial from the first column.
+
+- **WRITE_SECURE_SETTINGS** lets ADB Tile change protected system settings, including
+  wireless debugging. Grant it only to an APK you trust. This requires ADB.
+- **POST_NOTIFICATIONS** lets the app show the address and port in a silent notification.
+  Tap it to open the session controls.
+- **ACCESS_LOCAL_NETWORK** lets the app discover the wireless debugging port.
+  **Skip this command on Android versions below API 37.** Check the device API level
+  with `adb shell getprop ro.build.version.sdk`.
+
+Use the commands for your device below. For a debug build, append `.debug` to the
+package name in each grant command. Repeat the grants after uninstalling and reinstalling.
+
+## Android phones
+
+<p align="center">
+  <img src="docs/screenshots/phone-on.png" width="260" alt="Phone app showing the ADB endpoint and remaining time">
+  <img src="docs/screenshots/phone-quick-settings.png" width="260" alt="Wireless ADB in Android Quick Settings">
+</p>
+
+### Installing on a phone
+
+Requires Android 14 or later. Enable **USB debugging** in Developer options, connect
+the phone to your computer and approve the prompt. If the phone APK is already
+installed, skip the installation command.
+
+```sh
+adb install -r phone-release.apk
+```
+
+Grant the permissions for the phone release. Run the last line only on API 37 or newer.
+
+```sh
+adb shell pm grant xyz.draumaz.adbtile.phone android.permission.WRITE_SECURE_SETTINGS
+adb shell pm grant xyz.draumaz.adbtile.phone android.permission.POST_NOTIFICATIONS
+adb shell pm grant xyz.draumaz.adbtile.phone android.permission.ACCESS_LOCAL_NETWORK
+```
+
+To build from source, run `./gradlew :phone:assembleRelease` and use
+`phone/build/outputs/apk/release/phone-release.apk`. For a debug build, run
+`./gradlew :phone:assembleDebug`, install `phone/build/outputs/apk/debug/phone-debug.apk`
+and use `xyz.draumaz.adbtile.phone.debug` for the grants.
+
+Open **ADB Tile**, tap **Quick Settings** and approve adding **Wireless ADB**.
+Tap the tile to toggle debugging or long-press to open the app. On Android 17 the robot
+bounces on supporting devices with animations enabled. Older versions show the resting icons.
+
+Tap **Turn on** and approve any remaining notification or local network prompts.
+Approve the Wi-Fi network and pair your computer in Developer options if necessary.
+If the app still has no port after 10 seconds, check your Wi-Fi connection and tap
+**Restart debugging** to start a fresh session.
+Tap the address to copy the `adb connect` command. The countdown estimates inactivity
+from Wi-Fi uploads every 30 seconds. Other apps can reset it, especially on a phone.
+
+## Wear OS
 
 Wireless debugging keeps your watch on Wi-Fi, and Wi-Fi keeps waking it up. Forget to turn it
 off and a Pixel Watch 2 can go from full to flat in an afternoon. With this tile you swipe over and tap it
@@ -14,7 +76,7 @@ when you start working, and tap it again when you're done.
   <img src="docs/screenshots/tile-on.png" width="260" alt="Preview of wireless debugging with the watch address, port and auto-off countdown">
 </p>
 
-## Using it
+### Using the watch tile
 
 - **Tap the scallop to turn wireless debugging on.** It spins while the watch connects to Wi-Fi,
   then lights up and shows the watch's address and port, ready for `adb connect`. If your computer
@@ -32,25 +94,33 @@ when you start working, and tap it again when you're done.
 The first time you use it on a new Wi-Fi network, the watch asks whether to allow wireless
 debugging there, the same as when you turn it on in Developer options.
 
-## Installing
+### Installing on a watch
 
-You need adb once, to grant a permission apps can't ask for themselves. Turn on wireless
-debugging in Developer options for this one time, connect, and run:
+Enable **Wireless debugging** in Developer options on the watch, then pair and connect
+your computer. If the watch APK is already installed, skip the installation command.
+Replace the filename with the name of the watch APK you downloaded.
 
 ```sh
-./gradlew :app:assembleRelease
-adb install app/build/outputs/apk/release/app-release.apk
-adb shell pm grant xyz.draumaz.adbtile android.permission.WRITE_SECURE_SETTINGS
-adb shell pm grant xyz.draumaz.adbtile android.permission.ACCESS_LOCAL_NETWORK
-adb shell pm grant xyz.draumaz.adbtile android.permission.POST_NOTIFICATIONS
+adb install -r adbtile-1.1.0-release.apk
 ```
+
+Grant the permissions for the watch release. Run the last line only on API 37 or newer.
+
+```sh
+adb shell pm grant xyz.draumaz.adbtile android.permission.WRITE_SECURE_SETTINGS
+adb shell pm grant xyz.draumaz.adbtile android.permission.POST_NOTIFICATIONS
+adb shell pm grant xyz.draumaz.adbtile android.permission.ACCESS_LOCAL_NETWORK
+```
+
+To build from source, run `./gradlew :app:assembleRelease` and use
+`app/build/outputs/apk/release/app-release.apk`.
 
 Then open **ADB Tile** on the watch once, add the **Wireless debugging** tile, and turn wireless
 debugging off in Developer options. From then on, the tile does it.
 
 Release builds are signed with the key in `keystore.properties` at the repo root (gitignored);
 without one, `assembleRelease` makes an unsigned APK. Debug builds install as
-`xyz.draumaz.adbtile.debug` and need the same three grants.
+`xyz.draumaz.adbtile.debug` and use the same grants for your API level.
 
 ## How it works
 
@@ -71,3 +141,5 @@ Needs Wear OS 5 (API 34) or newer. Tested on a Pixel Watch 2 (Wear OS 6, API 37)
 
 ADB Tile is free software, licensed under the GNU General Public License v3.0 or later. See
 [LICENSE](LICENSE). The robot is the Material Symbols "adb" icon, under the Apache License 2.0.
+
+The phone app bundles Google Sans Flex under the [SIL Open Font License](phone/src/main/assets/OFL-GoogleSans.txt).

@@ -30,7 +30,7 @@ import androidx.core.app.NotificationCompat
  * Wi-Fi is up, and holds the request until debugging is turned off again. While on, it turns
  * debugging off after five minutes without ADB activity (see idlePoll). Wear OS shows its own
  * "Wireless debugging connected" notification, so this one sits on a minimal-importance channel:
- * Android requires it for the service, and it carries a Turn off button.
+ * Tapping the compact notification opens the session controls.
  */
 class DebugSessionService : Service() {
 
@@ -38,10 +38,13 @@ class DebugSessionService : Service() {
 
     companion object {
         private const val ACTION_START = "xyz.draumaz.adbtile.START"
+        private const val ACTION_RESTART = "xyz.draumaz.adbtile.RESTART"
         private const val ACTION_STOP = "xyz.draumaz.adbtile.STOP"
         private const val CHANNEL = "session_quiet"
         private const val OLD_CHANNEL = "session" // was IMPORTANCE_LOW, with a watch-face status
         private const val NOTIFICATION_ID = 1
+        // Rapid off/on can race the previous adbd listener shutting down.
+        private var lastStop = -2_000L
         private const val CONNECT_TIMEOUT_MS = 30_000L
         private const val TAG = "AdbTile"
         @Volatile
@@ -64,10 +67,15 @@ class DebugSessionService : Service() {
             ctx.startForegroundService(Intent(ctx, DebugSessionService::class.java).setAction(ACTION_START))
         }
 
+        fun restart(ctx: Context) {
+            ctx.startService(Intent(ctx, DebugSessionService::class.java).setAction(ACTION_RESTART))
+        }
+
         fun stop(ctx: Context) {
             if (phase == Phase.OFF) {
                 // Nothing is holding Wi-Fi (the app was restarted, or debugging was turned on
                 // in Settings). Just turn the setting off.
+                lastStop = SystemClock.elapsedRealtime()
                 Adb.setWireless(ctx, false)
                 Adb.refreshTile(ctx)
             } else {
@@ -173,6 +181,15 @@ class DebugSessionService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
+            ACTION_RESTART -> {
+                // Only an explicit user retry can cycle an unresolved managed session.
+                if (phase == Phase.ON && idleTimer != null && Adb.tlsPort == null && Adb.isWirelessOn(this)) {
+                    if (Adb.setWireless(this, false)) {
+                        clearSession()
+                        begin()
+                    }
+                } else if (phase == Phase.OFF) stopSelf(startId)
+            }
             ACTION_STOP -> {
                 Adb.setWireless(this, false)
                 shutDown()
@@ -204,6 +221,8 @@ class DebugSessionService : Service() {
     }
 
     private fun startPortSearch() {
+        // Android 17 can open a device picker if discovery runs without LAN access.
+        if (!Adb.canDiscover(this)) return
         if (portSearchStarted == null) portSearchStarted = SystemClock.elapsedRealtime()
         portFinder.start()
     }
@@ -217,18 +236,33 @@ class DebugSessionService : Service() {
             override fun onAvailable(network: Network) {
                 Adb.forgetWifiAddress()
                 handler.post {
+                    if (wifiCallback !== this) return@post
                     wifiNetwork = network
-                    if (phase == Phase.CONNECTING && !Adb.isWirelessOn(this@DebugSessionService)) {
-                        Adb.setWireless(this@DebugSessionService, true)
-                    }
+                    if (phase != Phase.CONNECTING) return@post
+                    val pause = (lastStop + 1_200L - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                    handler.postDelayed({
+                        val service = this@DebugSessionService
+                        if (phase == Phase.CONNECTING && wifiCallback === this && wifiNetwork == network) {
+                            if (Adb.isWirelessOn(service)) {
+                                onSettingChanged()
+                            } else if (!Adb.setWireless(service, true)) {
+                                Toast.makeText(service, "Android couldn't enable wireless debugging", Toast.LENGTH_LONG).show()
+                                shutDown()
+                            }
+                        }
+                    }, pause)
                 }
             }
 
             override fun onLinkPropertiesChanged(network: Network, lp: android.net.LinkProperties) {
                 Adb.forgetWifiAddress()
                 handler.post {
+                    if (wifiCallback !== this) return@post
                     wifiNetwork = network
-                    if (phase == Phase.ON) updateNotification()
+                    if (phase == Phase.ON) {
+                        updateNotification()
+                        Adb.refreshTile(this@DebugSessionService)
+                    }
                 }
             }
         }
@@ -237,6 +271,7 @@ class DebugSessionService : Service() {
     }
 
     private fun onSettingChanged() {
+        if (!observing) return
         val on = Adb.isWirelessOn(this)
         when {
             on && phase != Phase.ON -> {
@@ -255,7 +290,8 @@ class DebugSessionService : Service() {
         Adb.refreshTile(this)
     }
 
-    private fun shutDown() {
+    private fun clearSession() {
+        lastStop = SystemClock.elapsedRealtime()
         handler.removeCallbacksAndMessages(null) // also cancels idlePoll
         idleTimer = null
         wifiNetwork = null
@@ -272,6 +308,10 @@ class DebugSessionService : Service() {
             observing = false
         }
         phase = Phase.OFF
+    }
+
+    private fun shutDown() {
+        clearSession()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
         Adb.refreshTile(this)
@@ -299,25 +339,17 @@ class DebugSessionService : Service() {
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val turnOff = PendingIntent.getService(
-            this, 1, Intent(this, DebugSessionService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
+        val title = if (phase == Phase.CONNECTING) "Connecting…" else Adb.endpoint(this) ?: "Waiting for Wi-Fi"
 
-        val connecting = phase == Phase.CONNECTING
-        val title = if (connecting) "Turning on wireless debugging" else "Wireless debugging is on"
-        val text = if (connecting) "Connecting to Wi-Fi…" else Adb.endpoint(this) ?: "Waiting for Wi-Fi"
-
-        val builder = NotificationCompat.Builder(this, CHANNEL)
+        return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_adb)
             .setContentTitle(title)
-            .setContentText(text)
+            .setShowWhen(false)
+            .setSilent(true)
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
-            .addAction(R.drawable.ic_adb, "Turn off", turnOff)
-
-        return builder.build()
+            .build()
     }
 }

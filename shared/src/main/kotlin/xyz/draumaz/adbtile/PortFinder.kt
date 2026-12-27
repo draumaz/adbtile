@@ -38,6 +38,9 @@ class PortFinder(private val ctx: Context, private val onChange: (Int?) -> Unit)
             if (!running || Adb.tlsPort != null) return
             Log.i(TAG, "port not found yet, searching again")
             stopDiscovery()
+            // A registered callback can retain a stale result and never deliver it
+            // again. Re-resolve from scratch, including after the stale window.
+            watches.keys.toList().forEach(::dropWatch)
             startDiscovery()
             main.postDelayed(this, RETRY_MS)
         }
@@ -66,14 +69,14 @@ class PortFinder(private val ctx: Context, private val onChange: (Int?) -> Unit)
         if (discovery != null) return
         val listener = object : NsdManager.DiscoveryListener {
             override fun onServiceFound(info: NsdServiceInfo) {
-                main.post { resolve(info) }
+                main.post { if (discovery === this) resolve(info) }
             }
             override fun onServiceLost(info: NsdServiceInfo) {}
             override fun onDiscoveryStarted(type: String) {}
             override fun onDiscoveryStopped(type: String) {}
             override fun onStartDiscoveryFailed(type: String, code: Int) {
                 Log.w(TAG, "discovery failed to start: $code")
-                main.post { discovery = null }
+                main.post { if (discovery === this) discovery = null }
             }
             override fun onStopDiscoveryFailed(type: String, code: Int) {}
         }
@@ -93,11 +96,15 @@ class PortFinder(private val ctx: Context, private val onChange: (Int?) -> Unit)
         val name = info.serviceName
         if (name in watches) return
         val cb = object : NsdManager.ServiceInfoCallback {
-            override fun onServiceUpdated(resolved: NsdServiceInfo) =
+            override fun onServiceUpdated(resolved: NsdServiceInfo) {
+                if (watches[name] !== this) return
                 consider(name, resolved.hostAddresses.mapNotNull { it.hostAddress }, resolved.port)
-            override fun onServiceLost() = lost(name)
+            }
+            override fun onServiceLost() {
+                if (watches[name] === this) lost(name)
+            }
             override fun onServiceInfoCallbackRegistrationFailed(code: Int) {
-                main.post { watches.remove(name) }
+                if (watches[name] === this) watches.remove(name)
             }
             override fun onServiceInfoCallbackUnregistered() {}
         }

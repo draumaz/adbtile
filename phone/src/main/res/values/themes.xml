@@ -1,0 +1,5 @@
+<resources>
+    <style name="Theme.AdbTile" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#131116</item>
+    </style>
+</resources>
