@@ -5,7 +5,8 @@ import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
-import androidx.annotation.OptIn
+import android.os.SystemClock
+import java.time.Instant
 import androidx.concurrent.futures.CallbackToFutureAdapter
 import androidx.wear.protolayout.ActionBuilders
 import androidx.wear.protolayout.ColorBuilders
@@ -20,24 +21,20 @@ import androidx.wear.protolayout.TimelineBuilders
 import androidx.wear.protolayout.TypeBuilders
 import androidx.wear.protolayout.expression.AnimationParameterBuilders
 import androidx.wear.protolayout.expression.DynamicBuilders
-import androidx.wear.protolayout.expression.ProtoLayoutExperimental
+import androidx.wear.protolayout.expression.DynamicBuilders.DynamicInstant
+import androidx.wear.protolayout.expression.DynamicBuilders.DynamicInt32
+import androidx.wear.protolayout.expression.DynamicBuilders.DynamicString
+import androidx.wear.protolayout.material3.ColorScheme
 import androidx.wear.protolayout.material3.MaterialScope
-import androidx.wear.protolayout.material3.Typography
 import androidx.wear.protolayout.material3.materialScope
-import androidx.wear.protolayout.material3.text
 import androidx.wear.protolayout.types.LayoutColor
-import androidx.wear.protolayout.types.layoutString
 import androidx.wear.tiles.RequestBuilders
 import androidx.wear.tiles.TileBuilders
 import androidx.wear.tiles.TileService
 import com.google.common.util.concurrent.ListenableFuture
 import xyz.draumaz.adbtile.DebugSessionService.Phase
 
-/**
- * The tile: one big scallop that turns wireless debugging on and off. Outlined when off, filled
- * when on, and spinning the whole time Wi-Fi is connecting. A tap buzzes and pops it, like
- * WristBridge's buttons.
- */
+/** A single toggle with a live readout of the managed wireless debugging session. */
 class AdbTileService : TileService() {
 
     private val main = Handler(Looper.getMainLooper())
@@ -70,10 +67,10 @@ class AdbTileService : TileService() {
                 else -> Motion.NONE
             }
 
+            if (turningOn) connectingUntil = SystemClock.elapsedRealtime() + MOVE_MS
             val device = requestParams.deviceConfiguration
-            // The tile uses fixed colours, so skip reading the system's dynamic colour theme.
-            val root = materialScope(this, device, allowDynamicTheme = false) {
-                layout(phase, motion, device.screenWidthDp.toFloat())
+            val root = materialScope(this, device, allowDynamicTheme = true, defaultColorScheme = FALLBACK) {
+                layout(phase, motion, minOf(device.screenWidthDp, device.screenHeightDp).toFloat())
             }
             completer.set(
                 TileBuilders.Tile.Builder()
@@ -111,7 +108,6 @@ class AdbTileService : TileService() {
             mapOf(
                 RES_ADB to R.drawable.ic_adb,
                 RES_SCALLOP_FILLED to R.drawable.scallop_filled,
-                RES_SCALLOP_OUTLINED to R.drawable.scallop_outlined,
             ).forEach { (id, res) ->
                 builder.addIdToImageMapping(
                     id,
@@ -132,132 +128,135 @@ class AdbTileService : TileService() {
         val ctx = this@AdbTileService
         val ready = Adb.canWrite(ctx)
 
-        // Two short lines rather than one long one: the screen narrows quickly towards the
-        // bottom, and "192.168.0.138:42977" on one line gets clipped by the curve.
-        val (line1, line2) = when {
-            !ready -> "Tap to set up" to ""
-            phase == Phase.ON -> (Adb.wifiAddress(ctx) ?: "On") to (Adb.tlsPort?.let { "port $it" } ?: "")
-            phase == Phase.CONNECTING -> "Connecting…" to ""
-            else -> "Off" to ""
+        val active = ready && phase == Phase.ON
+        val timer = if (active) DebugSessionService.idleTimer else null
+        val title = when {
+            !ready -> "Tap to set up"
+            active -> Adb.wifiAddress(ctx) ?: "On"
+            phase == Phase.CONNECTING -> "Connecting…"
+            else -> "Off"
         }
-        val textWidth = dp(screenDp * TEXT_WIDTH_FRACTION)
-        val size = (screenDp * SCALLOP_FRACTION).coerceIn(72f, 120f)
-        // The scallop and the two lines under it are centred as one group, so the scallop
-        // sits a little above the middle and the text lands where the round screen is still
-        // wide, clear of the curve at the bottom.
-        val centre = screenDp / 2 - (GAP_DP + TEXT_BLOCK_DP) / 2
-        val scallopTop = centre - size / 2
-        val textTop = centre + size / 2 + GAP_DP
-
-        // Each piece is placed against the whole screen rather than stacked in a column, so
-        // the scallop never moves when the text under it changes, and nothing is clipped to a
-        // fixed height.
-        fun placed(
-            topPadding: Float,
-            align: Int,
-            content: LayoutElementBuilders.LayoutElement,
-        ) = LayoutElementBuilders.Box.Builder()
-            .setWidth(expand())
-            .setHeight(expand())
+        // Reserve space for the three lines as soon as connecting starts.
+        // A single status line leaves room for a larger toggle when idle.
+        val scale = screenDp / 192f
+        val font = scale / deviceConfiguration.fontScale.coerceAtLeast(1f)
+        val compact = ready && phase != Phase.OFF
+        val size = (if (compact) SMALL else LARGE) * scale
+        val moving = motion == Motion.TAPPED_ON || motion == Motion.TAPPED_OFF
+        val direction = if (motion == Motion.TAPPED_ON) 1f else -1f
+        val centerShift = if (moving) direction * scale * (TOP_DIFF + (LARGE - SMALL) / 2) else 0f
+        val titleShift = if (moving) direction * scale * (TOP_DIFF + LARGE - SMALL) else 0f
+        fun gap(height: Float) = LayoutElementBuilders.Spacer.Builder().setHeight(dp(height * scale)).build()
+        val stack = LayoutElementBuilders.Column.Builder()
             .setHorizontalAlignment(LayoutElementBuilders.HORIZONTAL_ALIGN_CENTER)
-            .setVerticalAlignment(align)
-            .setModifiers(
-                ModifiersBuilders.Modifiers.Builder()
-                    .setPadding(
-                        ModifiersBuilders.Padding.Builder()
-                            .setTop(dp(topPadding))
-                            .build(),
-                    )
-                    .build(),
-            )
-            .addContent(content)
-            .build()
-
-        val lines = LayoutElementBuilders.Column.Builder()
-            .setHorizontalAlignment(LayoutElementBuilders.HORIZONTAL_ALIGN_CENTER)
-            .addContent(label(line1, textWidth, if (phase == Phase.ON) COLOR_ON else COLOR_MUTED, fades = true))
-            .addContent(label(line2, textWidth, COLOR_MUTED, fades = true))
-            .build()
-
+            .addContent(gap(if (compact) 15f else 15f + TOP_DIFF))
+            .addContent(scallop(phase, ready, motion, size, centerShift))
+            .addContent(gap(3f))
+            .addContent(label(title, (if (active) 18f else 21f) * font, colorScheme.onSurface,
+                width = screenDp * 0.89f, shift = titleShift))
+        if (active) {
+            val port = Adb.tlsPort?.let { "Port $it" } ?: if (timer != null) "Finding port…" else "On"
+            stack.addContent(label(port, 14f * font, colorScheme.tertiary, width = screenDp * 0.75f))
+            if (timer != null) {
+                stack.addContent(gap(4f))
+                stack.addContent(countdown(timer, scale, font))
+            }
+        }
         return LayoutElementBuilders.Box.Builder()
-            .setWidth(expand())
-            .setHeight(expand())
-            .addContent(
-                placed(
-                    topPadding = scallopTop,
-                    align = LayoutElementBuilders.VERTICAL_ALIGN_TOP,
-                    content = scallop(phase, ready, motion, size),
-                ),
+            .setWidth(expand()).setHeight(expand())
+            .setVerticalAlignment(LayoutElementBuilders.VERTICAL_ALIGN_TOP)
+            .addContent(stack.build()).build()
+    }
+
+    private fun label(
+        value: String,
+        size: Float,
+        color: LayoutColor,
+        width: Float,
+        live: DynamicString? = null,
+        shift: Float = 0f,
+    ): LayoutElementBuilders.LayoutElement {
+        val style = LayoutElementBuilders.FontStyle.Builder()
+            .setWeight(LayoutElementBuilders.FONT_WEIGHT_BOLD)
+            .setColor(argb(color.staticArgb))
+            .setSize(DimensionBuilders.sp(if (value.length >= 14) size * 0.9f else size))
+        val text = LayoutElementBuilders.Text.Builder()
+            .setFontStyle(style.build()).setMaxLines(1)
+        if (live == null) {
+            text.setText(value)
+        } else {
+            text.setText(TypeBuilders.StringProp.Builder(value).setDynamicValue(live).build())
+                .setLayoutConstraintsForDynamicText(TypeBuilders.StringLayoutConstraint.Builder("88:88").build())
+        }
+        val box = LayoutElementBuilders.Box.Builder().setWidth(dp(width))
+        if (shift != 0f) {
+            box.setModifiers(ModifiersBuilders.Modifiers.Builder()
+                .setTransformation(ModifiersBuilders.Transformation.Builder()
+                    .setTranslationY(slideFrom(shift)).build()).build())
+        }
+        return box.addContent(text.build()).build()
+    }
+
+    private fun MaterialScope.countdown(timer: IdleTimer, scale: Float, font: Float): LayoutElementBuilders.Box {
+        val now = SystemClock.elapsedRealtime()
+        val initial = timer.remainingSeconds(now)
+        val end = Instant.ofEpochSecond(timer.deadlineEpochSeconds(now, System.currentTimeMillis()))
+        val delta = DynamicInstant.platformTimeWithSecondsPrecision()
+            .durationUntil(DynamicInstant.withSecondsPrecision(end)).toIntSeconds()
+        val seconds = DynamicInt32.onCondition(delta.gt(0)).use(delta).elseUse(0)
+        val twoDigits = DynamicInt32.IntFormatter.Builder().setMinIntegerDigits(2).build()
+        val live = seconds.div(60).format()
+            .concat(DynamicString.constant(":")).concat(seconds.rem(60).format(twoDigits))
+
+        // The renderer shrinks the tinted layer from both ends without relaying out the text.
+        val fraction = TypeBuilders.FloatProp.Builder(initial.toFloat() / IDLE_SECONDS)
+            .setDynamicValue(seconds.div(IDLE_SECONDS.toFloat())).build()
+        val width = 112f * scale
+        val height = 24f * scale
+        fun pill(color: Int, fill: Boolean = false): LayoutElementBuilders.Box.Builder {
+            val mods = ModifiersBuilders.Modifiers.Builder().setBackground(
+                ModifiersBuilders.Background.Builder().setColor(argb(color))
+                    .setCorner(ModifiersBuilders.Corner.Builder().setRadius(dp(height / 2)).build()).build(),
             )
-            .addContent(placed(topPadding = textTop, align = LayoutElementBuilders.VERTICAL_ALIGN_TOP, content = lines))
+            if (fill) mods.setTransformation(ModifiersBuilders.Transformation.Builder().setScaleX(fraction).build())
+            return LayoutElementBuilders.Box.Builder().setWidth(dp(width)).setHeight(dp(height))
+                .setModifiers(mods.build())
+        }
+        // Give the changing digits their own single-line constraint. The Wear renderer
+        // can wrap a combined dynamic label at the space and hide the entire second line.
+        val ink = colorScheme.onPrimaryContainer
+        val readout = LayoutElementBuilders.Row.Builder()
+            .setVerticalAlignment(LayoutElementBuilders.VERTICAL_ALIGN_CENTER)
+            .addContent(label("Auto-off", 13f * font, ink, 57f * scale))
+            .addContent(label(timerDigits(initial), 13f * font, ink, 39f * scale, live))
+            .build()
+        return pill(colorScheme.primaryContainer.staticArgb)
+            .addContent(pill(0x26FFFFFF, fill = true).build())
+            .addContent(readout)
             .build()
     }
 
-    /**
-     * One line of text, kept inside a width that clears the round screen's edges. With [fades],
-     * a change of text fades the old line out and the new one in, rather than swapping.
-     */
-    @OptIn(markerClass = [ProtoLayoutExperimental::class]) // content-update fades
-    private fun MaterialScope.label(
-        s: String,
-        width: DimensionBuilders.DpProp,
-        color: Int,
-        fades: Boolean = false,
-    ): LayoutElementBuilders.LayoutElement {
-        val box = LayoutElementBuilders.Box.Builder()
-            .setWidth(width)
-            .setHorizontalAlignment(LayoutElementBuilders.HORIZONTAL_ALIGN_CENTER)
-            // An empty line still takes its height, so the layout never reflows.
-            .addContent(text(s.ifEmpty { " " }.layoutString, typography = Typography.LABEL_MEDIUM, color = LayoutColor(color), maxLines = 1))
-        if (fades) {
-            box.setModifiers(
-                ModifiersBuilders.Modifiers.Builder()
-                    .setContentUpdateAnimation(
-                        ModifiersBuilders.AnimatedVisibility.Builder()
-                            .setEnterTransition(
-                                ModifiersBuilders.EnterTransition.Builder()
-                                    .setFadeIn(ModifiersBuilders.FadeInTransition.Builder().setInitialAlpha(0f).setAnimationSpec(TEXT_IN_SPEC).build())
-                                    .build(),
-                            )
-                            .setExitTransition(
-                                ModifiersBuilders.ExitTransition.Builder()
-                                    .setFadeOut(ModifiersBuilders.FadeOutTransition.Builder().setTargetAlpha(0f).setAnimationSpec(TEXT_OUT_SPEC).build())
-                                    .build(),
-                            )
-                            .build(),
-                    )
-                    .build(),
-            )
-        }
-        return box.build()
-    }
-
-    private fun scallop(phase: Phase, ready: Boolean, motion: Motion, sizeDp: Float): LayoutElementBuilders.LayoutElement {
+    private fun MaterialScope.scallop(phase: Phase, ready: Boolean, motion: Motion, sizeDp: Float, centerShift: Float): LayoutElementBuilders.LayoutElement {
         val on = phase == Phase.ON
-        // Three layers: an outline, a fill on top of it whose opacity fades in and out (so the
-        // shape never swaps abruptly), and the robot.
-        val outlineColor = when {
-            !ready -> COLOR_UNAVAILABLE
-            phase == Phase.OFF -> COLOR_OUTLINE
-            else -> COLOR_ON
+        val muted = colorScheme.surfaceContainerHigh.staticArgb
+        val accent = colorScheme.primary.staticArgb
+        val ink = colorScheme.onPrimary.staticArgb
+        val fillColor = when {
+            !ready || phase == Phase.OFF -> muted
+            on -> accent
+            else -> colorScheme.primaryContainer.staticArgb
         }
-        val fillColor = if (on) COLOR_ON else COLOR_CLEAR
         val glyphColor = when {
-            !ready -> COLOR_UNAVAILABLE
-            on -> COLOR_GLYPH_ON
-            else -> COLOR_GLYPH_OFF
-        }
-
-        // Where each colour animates from when the state just changed.
-        val outlineFrom = when (motion) {
-            Motion.TAPPED_ON -> COLOR_OUTLINE
-            Motion.TAPPED_OFF -> COLOR_ON
-            else -> outlineColor
+            !ready -> colorScheme.onSurface.staticArgb
+            on -> ink
+            phase == Phase.CONNECTING -> colorScheme.onPrimaryContainer.staticArgb
+            else -> accent
         }
         val (fillFrom, glyphFrom) = when (motion) {
-            Motion.TAPPED_OFF -> COLOR_ON to COLOR_GLYPH_ON
-            Motion.ARRIVED -> COLOR_CLEAR to COLOR_GLYPH_OFF
-            else -> fillColor to glyphColor
+            Motion.TAPPED_ON -> muted to accent
+            Motion.TAPPED_OFF -> accent to ink
+            Motion.ARRIVED -> colorScheme.primaryContainer.staticArgb to colorScheme.onPrimaryContainer.staticArgb
+            Motion.NONE -> fillColor to glyphColor
         }
 
         // The scallop turns; the robot stays upright. Every rotation is a whole number of lobes,
@@ -330,33 +329,35 @@ class AdbTileService : TileService() {
                     )
                     .build(),
             )
-        // A soft, springy breath: on a tap, and a gentler one when it finishes connecting.
-        val popFrom = when (motion) {
-            Motion.TAPPED_ON, Motion.TAPPED_OFF -> 0.94f
-            Motion.ARRIVED -> 0.97f
-            Motion.NONE -> null
-        }
-        if (popFrom != null) {
+        // The host lays out the destination immediately. Start at the previous
+        // bounds so both the center and the diameter move continuously.
+        if (centerShift != 0f) {
+            val ratio = if (motion == Motion.TAPPED_ON) LARGE / SMALL else SMALL / LARGE
             val scale = TypeBuilders.FloatProp.Builder(1f)
-                .setDynamicValue(DynamicBuilders.DynamicFloat.animate(popFrom, 1f, POP_SPEC))
+                .setDynamicValue(DynamicBuilders.DynamicFloat.animate(ratio, 1f, MOVE_SPEC))
                 .build()
             modifiers.setTransformation(
-                ModifiersBuilders.Transformation.Builder().setScaleX(scale).setScaleY(scale).build(),
+                ModifiersBuilders.Transformation.Builder()
+                    .setScaleX(scale).setScaleY(scale).setTranslationY(slideFrom(centerShift)).build(),
             )
         }
 
-        val glyphDp = sizeDp * 0.38f
+        val glyphDp = sizeDp * 0.57f
         return LayoutElementBuilders.Box.Builder()
             .setWidth(dp(sizeDp))
             .setHeight(dp(sizeDp))
             .setHorizontalAlignment(LayoutElementBuilders.HORIZONTAL_ALIGN_CENTER)
             .setVerticalAlignment(LayoutElementBuilders.VERTICAL_ALIGN_CENTER)
             .setModifiers(modifiers.build())
-            .addContent(layer(RES_SCALLOP_OUTLINED, outlineColor, outlineFrom, sizeDp, spins = true))
             .addContent(layer(RES_SCALLOP_FILLED, fillColor, fillFrom, sizeDp, spins = true))
             .addContent(layer(RES_ADB, glyphColor, glyphFrom, glyphDp, spins = false))
             .build()
     }
+
+    private fun slideFrom(offset: Float): DimensionBuilders.DpProp =
+        DimensionBuilders.DpProp.Builder(0f)
+            .setDynamicValue(DynamicBuilders.DynamicFloat.animate(offset, 0f, MOVE_SPEC))
+            .build()
 
     private fun degrees(to: Float, spec: AnimationParameterBuilders.AnimationSpec): DimensionBuilders.DegreesProp =
         DimensionBuilders.DegreesProp.Builder(to)
@@ -374,39 +375,35 @@ class AdbTileService : TileService() {
 
     companion object {
         private const val TAG = "AdbTile"
-        private const val RESOURCES_VERSION = "2"
+        private const val RESOURCES_VERSION = "3"
         private const val CLICK_TOGGLE = "toggle"
         private const val CLICK_SETUP = "setup"
         private const val RES_ADB = "adb"
         private const val RES_SCALLOP_FILLED = "scallop_filled"
-        private const val RES_SCALLOP_OUTLINED = "scallop_outlined"
 
-        /** The scallop's share of the screen width: 100 dp on a 192 dp Pixel Watch 2. */
-        private const val SCALLOP_FRACTION = 0.52f
-        /** Roughly two lines of label text, for centring the scallop and text together. */
-        private const val TEXT_BLOCK_DP = 34f
-        /** Text stays within this share of the width, clear of the round screen's edges. */
-        private const val TEXT_WIDTH_FRACTION = 0.6f
-        private const val GAP_DP = 6f
-        /** The scallop has ten lobes. */
         private const val LOBE_DEGREES = 36f
-
-        // Same palette as WristBridge's tiles.
-        private const val COLOR_ON = 0xFFFFFFFF.toInt()
-        private const val COLOR_OUTLINE = 0xFF8A949E.toInt()
-        private const val COLOR_UNAVAILABLE = 0xFF3A3F45.toInt()
-        private const val COLOR_GLYPH_ON = 0xFF000000.toInt()
-        private const val COLOR_GLYPH_OFF = 0xFFFFFFFF.toInt()
-        private const val COLOR_MUTED = 0xFF90A4AE.toInt()
         private const val COLOR_CLEAR = 0x00FFFFFF
+        private val FALLBACK = ColorScheme(
+            primary = LayoutColor(0xFFCBB2FF.toInt()),
+            onPrimary = LayoutColor(0xFF301450.toInt()),
+            primaryContainer = LayoutColor(0xFF49316E.toInt()),
+            onPrimaryContainer = LayoutColor(0xFFF6EDFF.toInt()),
+            tertiary = LayoutColor(0xFF80EBD3.toInt()),
+            surfaceContainerHigh = LayoutColor(0xFF322B40.toInt()),
+            onSurface = LayoutColor(0xFFF9F5FF.toInt()),
+        )
 
         // What the tile last drew. Redrawing the same thing would restart its animations
         // mid-flight, so the app skips requests that wouldn't change anything (see [needsRedraw]).
         @Volatile private var lastPhase: Phase? = null
         @Volatile private var lastSignature: String? = null
 
-        private fun signature(ctx: Context, phase: Phase): String =
-            "$phase|${Adb.canWrite(ctx)}|" + if (phase == Phase.ON) "${Adb.wifiAddress(ctx)}:${Adb.tlsPort}" else ""
+        private fun signature(ctx: Context, phase: Phase): String {
+            val state = "$phase|${Adb.canWrite(ctx)}"
+            if (phase != Phase.ON) return state
+            val deadline = DebugSessionService.idleTimer?.deadlineElapsed
+            return "$state|${Adb.wifiAddress(ctx)}:${Adb.tlsPort}|$deadline"
+        }
 
         /** True if the tile would look different from what it's showing now. */
         fun needsRedraw(ctx: Context): Boolean =
@@ -437,12 +434,25 @@ class AdbTileService : TileService() {
         private fun bezier(x1: Float, y1: Float, x2: Float, y2: Float) =
             AnimationParameterBuilders.Easing.cubicBezier(x1, y1, x2, y2)
 
-        // Unhurried motion, tuned to feel calm rather than snappy.
-        private val POP_SPEC = spec(520L, bezier(0.34f, 1.3f, 0.64f, 1f)) // soft spring, slight overshoot
+        private const val LARGE = 106f
+        private const val SMALL = 82f
+        private const val TOP_DIFF = 10f
+        private const val MOVE_MS = 460L
+        private val MOVE_SPEC = spec(MOVE_MS, bezier(0.22f, 0.85f, 0.28f, 1f))
+
+        // Fast Wi-Fi can become ready before the tap animation finishes.
+        @Volatile private var connectingUntil = 0L
+        fun arrivalDelay(now: Long): Long {
+            if (DebugSessionService.phase != Phase.ON) return 0L
+            return arrivalDelayMs(
+                now,
+                if (lastPhase == Phase.CONNECTING) connectingUntil else 0L,
+                DebugSessionService.portSearchStarted,
+                Adb.tlsPort,
+            )
+        }
         private val SETTLE_SPEC = spec(900L, bezier(0.05f, 0.7f, 0.1f, 1f)) // emphasized decelerate
         private val COLOR_SPEC = spec(520L, bezier(0.2f, 0f, 0f, 1f)) // emphasized
-        private val TEXT_IN_SPEC = spec(420L, bezier(0.05f, 0.7f, 0.1f, 1f))
-        private val TEXT_OUT_SPEC = spec(200L, bezier(0.3f, 0f, 0.8f, 0.15f)) // emphasized accelerate
         // Steady and linear, so the loop has no visible seam: about 150 degrees a second.
         private val CONNECTING_SPIN_SPEC = spec(240L, bezier(0f, 0f, 1f, 1f), repeatForever = true)
     }

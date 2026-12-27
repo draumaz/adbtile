@@ -120,14 +120,24 @@ object Adb {
     fun refreshTile(ctx: Context) {
         val app = ctx.applicationContext
         pendingUpdate?.let { main.removeCallbacks(it) }
-        val run = Runnable {
-            pendingUpdate = null
-            if (!AdbTileService.needsRedraw(app)) return@Runnable
-            lastUpdateAt = SystemClock.elapsedRealtime()
-            runCatching { TileService.getUpdater(app).requestUpdate(AdbTileService::class.java) }
+        var retries = 2
+        val run = object : Runnable {
+            override fun run() {
+                pendingUpdate = null
+                if (!AdbTileService.needsRedraw(app)) return
+                lastUpdateAt = SystemClock.elapsedRealtime()
+                runCatching { TileService.getUpdater(app).requestUpdate(AdbTileService::class.java) }
+                // A host can coalesce a request with the previous frame. Retry only
+                // until onTileRequest acknowledges the latest session signature.
+                if (DebugSessionService.phase == DebugSessionService.Phase.ON && retries > 0) {
+                    pendingUpdate = this
+                    main.postDelayed(this, if (retries-- == 2) 2_000L else 5_000L)
+                }
+            }
         }
         pendingUpdate = run
-        val wait = (lastUpdateAt + MIN_UPDATE_GAP_MS - SystemClock.elapsedRealtime()).coerceAtLeast(UPDATE_DEBOUNCE_MS)
+        val now = SystemClock.elapsedRealtime()
+        val wait = maxOf(UPDATE_DEBOUNCE_MS, lastUpdateAt + MIN_UPDATE_GAP_MS - now, AdbTileService.arrivalDelay(now))
         main.postDelayed(run, wait)
     }
 

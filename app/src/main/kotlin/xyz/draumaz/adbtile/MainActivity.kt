@@ -3,6 +3,7 @@ package xyz.draumaz.adbtile
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -54,6 +55,7 @@ private fun StatusScreen() {
     val ctx = LocalContext.current
     var ready by remember { mutableStateOf(Adb.canWrite(ctx)) }
     var phase by remember { mutableStateOf(DebugSessionService.displayPhase(ctx)) }
+    var remaining by remember { mutableStateOf<Int?>(null) }
     var endpoint by remember { mutableStateOf<String?>(null) }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { ready = Adb.canWrite(ctx) }
@@ -62,6 +64,7 @@ private fun StatusScreen() {
         while (true) {
             phase = DebugSessionService.displayPhase(ctx)
             endpoint = if (phase == Phase.ON) Adb.endpoint(ctx) else null
+            remaining = DebugSessionService.idleTimer?.remainingSeconds(SystemClock.elapsedRealtime())
             delay(1_000)
         }
     }
@@ -107,7 +110,13 @@ private fun StatusScreen() {
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
-            if (phase == Phase.ON) {
+            if (phase == Phase.ON && remaining != null) {
+                item {
+                    remaining?.let {
+                        Text(autoOffLabel(it), style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.primary)
+                    }
+                }
                 item {
                     Text(
                         "Turns off automatically after 5 minutes with no ADB activity.",

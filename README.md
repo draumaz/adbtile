@@ -11,19 +11,21 @@ off and a Pixel Watch 2 can go from full to flat in an afternoon. With this tile
 when you start working, and tap it again when you're done.
 
 <p align="center">
-  <img src="docs/screenshots/tile-on.png" width="260" alt="The tile with wireless debugging on: a filled white scallop with the adb robot, and the watch's address and port underneath">
+  <img src="docs/screenshots/tile-on.png" width="260" alt="Preview of wireless debugging with the watch address, port and auto-off countdown">
 </p>
 
 ## Using it
 
 - **Tap the scallop to turn wireless debugging on.** It spins while the watch connects to Wi-Fi,
-  then fills in and shows the watch's address and port, ready for `adb connect`. If your computer
+  then lights up and shows the watch's address and port, ready for `adb connect`. If your computer
   has connected before, adb usually finds the watch by itself.
 - **Tap it again to turn it off.** Wi-Fi is released, so the watch goes back to talking to your
   phone over Bluetooth only.
 - **If you forget, it turns itself off.** After five minutes without wireless ADB activity,
-  the session ends and Wi-Fi is released. Substantive traffic to adbd (installs, shells,
-  logcat) resets the timer; an idle connected computer does not.
+  the session ends and Wi-Fi is released. The **Auto-off** countdown below the port shows
+  the time left. The watch checks for traffic every 30 seconds. Activity such as installs,
+  shell commands or logcat can reset the countdown to five minutes. The timer only appears
+  for sessions managed by ADB Tile.
 - If debugging gets turned off some other way, like in Developer options or by Wi-Fi dropping,
   the tile notices and updates.
 
