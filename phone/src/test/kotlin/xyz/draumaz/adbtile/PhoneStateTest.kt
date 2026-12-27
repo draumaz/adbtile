@@ -21,6 +21,23 @@ class PhoneStateTest {
         assertNull(ready.copy(phase = Phase.OFF).endpoint)
     }
 
+    @Test fun existingSessionIsOnWhileResolvingAndDoesNotNeedATimer() {
+        val external = waiting.copy(seconds = null)
+        assertTrue(external.externalSession)
+        assertFalse(external.looking)
+        assertNull(external.endpoint)
+        assertEquals("192.168.1.5:44321", external.copy(port = 44321).endpoint)
+        assertFalse(external.copy(phase = Phase.OFF).externalSession)
+        assertFalse(waiting.externalSession)
+    }
+
+    @Test fun localAdvertisementCanRevealHiddenSessionWithoutOverridingConnection() {
+        assertEquals(Phase.ON, observedPhase(Phase.OFF, 44321))
+        assertEquals(Phase.OFF, observedPhase(Phase.OFF, null))
+        assertEquals(Phase.CONNECTING, observedPhase(Phase.CONNECTING, 44321))
+        assertEquals(Phase.ON, observedPhase(Phase.ON, null))
+    }
+
     @Test fun externalSessionsAndDeniedDiscoveryDoNotOfferRestart() {
         val late = waiting.copy(discoveryAge = 12_000)
         assertFalse(late.copy(seconds = null).stalled)

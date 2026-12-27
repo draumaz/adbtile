@@ -19,6 +19,7 @@ import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import android.widget.RemoteViews
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 
@@ -100,7 +101,11 @@ class DebugSessionService : Service() {
     private var lastOwnTxBytes: Long? = null
     private var lastIface: String? = null
     private val portFinder by lazy {
-        PortFinder(this) { updateNotification(); Adb.refreshTile(this) }
+        PortFinder(this) { port ->
+            Adb.tlsPort = port
+            updateNotification()
+            Adb.refreshTile(this)
+        }
     }
 
     private val settingObserver = object : ContentObserver(handler) {
@@ -137,6 +142,7 @@ class DebugSessionService : Service() {
                     Log.d(TAG, "Wi-Fi TX since last idle poll: $delta bytes")
                     if (delta > IDLE_TX_THRESHOLD_BYTES) {
                         idleTimer = IdleTimer(now)
+                        updateNotification()
                         Adb.refreshTile(this@DebugSessionService)
                     }
                 }
@@ -224,7 +230,7 @@ class DebugSessionService : Service() {
         // Android 17 can open a device picker if discovery runs without LAN access.
         if (!Adb.canDiscover(this)) return
         if (portSearchStarted == null) portSearchStarted = SystemClock.elapsedRealtime()
-        portFinder.start()
+        portFinder.start(Adb.previousPort)
     }
 
     private fun requestWifi() {
@@ -299,6 +305,7 @@ class DebugSessionService : Service() {
         lastOwnTxBytes = null
         lastIface = null
         portSearchStarted = null
+        Adb.tlsPort?.let { Adb.previousPort = it }
         portFinder.stop()
         Adb.tlsPort = null
         wifiCallback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
@@ -339,14 +346,33 @@ class DebugSessionService : Service() {
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val title = if (phase == Phase.CONNECTING) "Connecting…" else Adb.endpoint(this) ?: "Waiting for Wi-Fi"
+        val stop = PendingIntent.getService(
+            this, 0, Intent(this, DebugSessionService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        val endpoint = Adb.endpoint(this)
+        val title = if (phase == Phase.CONNECTING) "Connecting…" else endpoint ?: "Waiting for Wi-Fi"
 
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_adb)
             .setContentTitle(title)
+            .apply {
+                // System UI owns the ticking clock. Rebind only when the endpoint or deadline changes.
+                val timer = idleTimer
+                if (phase == Phase.ON && timer != null && Adb.tlsPort != null && endpoint != null) {
+                    val countdown = RemoteViews(packageName, R.layout.notification_countdown).apply {
+                        setChronometerCountDown(R.id.session_countdown, true)
+                        setChronometer(R.id.session_countdown, timer.deadlineElapsed, "$title (%s)", true)
+                    }
+                    setStyle(NotificationCompat.DecoratedCustomViewStyle())
+                    setCustomContentView(countdown)
+                    setCustomBigContentView(countdown)
+                }
+            }
             .setShowWhen(false)
             .setSilent(true)
             .setContentIntent(open)
+            .addAction(0, "Turn off", stop)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_STATUS)

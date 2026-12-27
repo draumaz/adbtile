@@ -15,6 +15,9 @@ import android.service.quicksettings.TileService
 import androidx.core.content.edit
 import xyz.draumaz.adbtile.DebugSessionService.Phase
 
+internal fun Adb.shouldResumeAfterUpdate(ctx: Context) =
+    ctx.getSharedPreferences("tiles", Context.MODE_PRIVATE).getBoolean("managed", false)
+
 // A non-active tile is rebound whenever the shade opens. Only notify a visible tile.
 internal fun Adb.refreshTile(ctx: Context) {
     val prefs = ctx.getSharedPreferences("tiles", Context.MODE_PRIVATE)

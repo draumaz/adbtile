@@ -1,6 +1,7 @@
 package xyz.draumaz.adbtile
 
 import android.provider.Settings
+import android.view.HapticFeedbackConstants
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
@@ -20,6 +21,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
@@ -54,6 +56,7 @@ internal fun PhoneScreen(
     onAdd: () -> Unit, onSettings: (String) -> Unit,
 ) {
     var help by remember { mutableStateOf(false) }
+    val view = LocalView.current
     val dark = isSystemInDarkTheme()
     val palette = if (dark) darkColorScheme(
         background = Color(0xFF131116), surface = Color(0xFF201E25),
@@ -78,12 +81,16 @@ internal fun PhoneScreen(
                             verticalAlignment = Alignment.CenterVertically) {
                             Text("ADB Tile", Modifier.weight(1f), fontSize = 40.sp,
                                 fontWeight = FontWeight.Black, letterSpacing = (-1.4).sp)
-                            RoundIcon(Icons.AutoMirrored.Rounded.HelpOutline, "Help", palette.surfaceContainer, palette.onSurface) { help = true }
+                            RoundIcon(Icons.AutoMirrored.Rounded.HelpOutline, "Help", palette.surfaceContainer, palette.onSurface) {
+                                view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                help = true
+                            }
                         }
                         Hero(state, if (state.ready) onToggle else ({ onCopy(grantCommand) }))
-                        if (state.ready) {
+                        if (state.ready || state.externalSession) {
                             Connection(state, onCopy, onSettings, onRetry)
-                        } else {
+                        }
+                        if (!state.ready) {
                             Setup(grantCommand, onCopy, onSettings)
                         }
                         ActionRow(Icons.Rounded.GridView, Violet, "Quick Settings",
@@ -91,13 +98,22 @@ internal fun PhoneScreen(
                             if (tileAdded) Icons.Rounded.Check else Icons.Rounded.Add, if (tileAdded) null else onAdd)
                     }
                 }
-                if (help) ModalBottomSheet(onDismissRequest = { help = false }, containerColor = palette.surface) {
-                    Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 32.dp),
+                if (help) ModalBottomSheet(
+                    onDismissRequest = { help = false },
+                    sheetState = rememberBottomSheetState(
+                        SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded),
+                    ),
+                    containerColor = palette.surface,
+                ) {
+                    Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 32.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         Text("Wireless debugging", fontSize = 28.sp, fontWeight = FontWeight.Black)
                         Text("Use a trusted Wi-Fi network. Connect your computer to the same network and approve the phone’s prompt.")
                         Text("For a new computer, open Wireless debugging in Developer options and pair using a code. Then copy the adb connect command from this app.")
-                        Text("The timer checks Wi-Fi uploads every 30 seconds. Other apps can reset it too. Turn debugging off when you finish.")
+                        Text("How Auto-off works", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                        Text("When you turn on wireless debugging with ADB Tile, a five-minute countdown starts. At zero, the app turns wireless debugging off.")
+                        Text("Every 30 seconds, ADB Tile checks how much data your phone sent over Wi-Fi, excluding its own traffic. More than 1,024 bytes in that interval resets the timer to 5:00.")
+                        Text("ADB commands and background activity like photo backups can both reset the timer. If you’re done debugging, tap Turn off to end the session right away.")
                         ActionRow(Icons.Rounded.Code, Mint, "Developer options", "Pair a computer", Icons.AutoMirrored.Rounded.OpenInNew, action = {
                             onSettings(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
                         })
@@ -110,7 +126,7 @@ internal fun PhoneScreen(
 
 @Composable
 private fun Hero(state: PhoneState, action: () -> Unit) {
-    val on = state.ready && state.endpoint != null
+    val on = state.externalSession || state.endpoint != null
     val connecting = state.ready && (state.phase == Phase.CONNECTING || state.looking && !state.stalled)
     val tint by animateColorAsState(when { on -> Mint; state.ready && state.phase != Phase.OFF -> Peach; else -> Violet })
     val pop = remember { Animatable(1f) }
@@ -122,9 +138,9 @@ private fun Hero(state: PhoneState, action: () -> Unit) {
         rememberInfiniteTransition().animateFloat(0f, 360f, infiniteRepeatable(tween(2400, easing = LinearEasing))).value
     } else 0f
     val heading = when {
+        on -> "Debugging on"
         !state.ready -> "One-time setup"
         connecting -> "Connecting…"
-        on -> "Debugging on"
         state.stalled -> "No ADB port"
         state.phase == Phase.ON -> "Port unknown"
         else -> "Debugging off"
@@ -168,7 +184,6 @@ private fun Connection(state: PhoneState, copy: (String) -> Unit, settings: (Str
     val title = when {
         endpoint != null -> endpoint
         !on -> "IP address & port"
-        state.seconds == null -> "Enabled in Settings"
         !state.discoveryAllowed -> "Allow local network"
         state.stalled -> "Restart debugging"
         state.address == null -> "Waiting for Wi-Fi…"
@@ -184,7 +199,6 @@ private fun Connection(state: PhoneState, copy: (String) -> Unit, settings: (Str
         ActionRow(Icons.Rounded.Wifi, Mint, title, when {
             endpoint != null -> "Copy adb connect command"
             !on -> "Available when debugging is on"
-            state.seconds == null -> "Turn off and back on to start a timer"
             !state.discoveryAllowed -> "Open app permissions"
             state.stalled -> "Check Wi-Fi, then tap to retry"
             else -> state.address ?: "Connect to a trusted network"

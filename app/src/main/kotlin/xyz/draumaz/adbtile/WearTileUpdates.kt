@@ -6,6 +6,8 @@ import android.os.Looper
 import android.os.SystemClock
 import androidx.wear.tiles.TileService
 
+internal fun Adb.shouldResumeAfterUpdate(@Suppress("UNUSED_PARAMETER") ctx: Context) = true
+
 internal fun Adb.refreshTile(ctx: Context) = WearTileUpdates.refreshTile(ctx)
 
 private object WearTileUpdates {

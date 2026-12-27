@@ -13,7 +13,7 @@ import android.util.Log
 class UpdateReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
-        if (Adb.canWrite(context) && Adb.isWirelessOn(context)) {
+        if (Adb.shouldResumeAfterUpdate(context) && Adb.canWrite(context) && Adb.isWirelessOn(context)) {
             runCatching { DebugSessionService.start(context) }
                 .onFailure { Log.w("AdbTile", "Could not resume debugging after update", it) }
         }

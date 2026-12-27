@@ -14,7 +14,7 @@ import java.util.concurrent.Executor
  *
  * Wear OS doesn't publish the port anywhere an app can read, but adbd advertises itself over mDNS
  * as `_adb-tls-connect._tcp`, the same service `adb mdns services` lists. This browses for that
- * service, resolves each one it sees, and keeps the one whose address is this watch's own.
+ * service, resolves each one it sees, and keeps the one whose address is this device's own.
  *
  * mDNS is unreliable on a first query, and adbd only advertises a moment after debugging comes on,
  * so until the port is found the search restarts every [RETRY_MS]. Once found, discovery stops but
@@ -26,16 +26,19 @@ class PortFinder(private val ctx: Context, private val onChange: (Int?) -> Unit)
     private val executor = Executor { main.post(it) }
     private val nsd: NsdManager? by lazy { runCatching { ctx.getSystemService(NsdManager::class.java) }.getOrNull() }
 
+    var currentPort: Int? = null
+        private set
+    private var previousPort: Int? = null
     private var running = false
     private var startedAt = 0L
     private var discovery: NsdManager.DiscoveryListener? = null
-    /** Resolve watches by service name. The one for this watch stays after the port is found. */
+    /** Resolve watches by service name. The one for this device stays after the port is found. */
     private val watches = mutableMapOf<String, NsdManager.ServiceInfoCallback>()
     private var ours: String? = null
 
     private val retry = object : Runnable {
         override fun run() {
-            if (!running || Adb.tlsPort != null) return
+            if (!running || currentPort != null) return
             Log.i(TAG, "port not found yet, searching again")
             stopDiscovery()
             // A registered callback can retain a stale result and never deliver it
@@ -46,16 +49,18 @@ class PortFinder(private val ctx: Context, private val onChange: (Int?) -> Unit)
         }
     }
 
-    fun start() {
+    fun start(previousPort: Int? = null) {
         if (running) return
         running = true
+        this.previousPort = previousPort
         startedAt = SystemClock.uptimeMillis()
         startDiscovery()
         main.postDelayed(retry, RETRY_MS)
     }
 
     fun stop() {
-        Adb.tlsPort?.let { Adb.previousPort = it }
+        if (!running) return
+        currentPort = null
         running = false
         main.removeCallbacks(retry)
         stopDiscovery()
@@ -113,10 +118,10 @@ class PortFinder(private val ctx: Context, private val onChange: (Int?) -> Unit)
             .onFailure { watches.remove(name) }
     }
 
-    /** Runs on the main thread. Keeps the advertisement if it's this watch's own. */
+    /** Runs on the main thread. Keeps the advertisement if it's this device's own. */
     private fun consider(name: String, addresses: List<String>, port: Int) {
         if (!running || port <= 0) return
-        if (port == Adb.previousPort && SystemClock.uptimeMillis() - startedAt < STALE_WINDOW_MS) return
+        if (port == previousPort && SystemClock.uptimeMillis() - startedAt < STALE_WINDOW_MS) return
         // A fresh lookup, never the cached one: right after Wi-Fi connects the cache can still
         // say "no address", and that would turn away the right answer.
         val mine = Adb.wifiAddresses(ctx)
@@ -127,11 +132,11 @@ class PortFinder(private val ctx: Context, private val onChange: (Int?) -> Unit)
         ours = name
         stopDiscovery()
         main.removeCallbacks(retry)
-        // Only this watch's advertisement needs watching from here on.
+        // Only this device's advertisement needs watching from here on.
         watches.keys.filter { it != name }.forEach { dropWatch(it) }
-        if (Adb.tlsPort != port) {
+        if (currentPort != port) {
             Log.i(TAG, "adbd is on port $port")
-            Adb.tlsPort = port
+            currentPort = port
             onChange(port)
         }
     }
@@ -141,7 +146,7 @@ class PortFinder(private val ctx: Context, private val onChange: (Int?) -> Unit)
         Log.i(TAG, "adbd's advertisement went away")
         dropWatch(name)
         ours = null
-        Adb.tlsPort = null
+        currentPort = null
         onChange(null)
         if (running) {
             startDiscovery()

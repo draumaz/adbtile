@@ -16,8 +16,8 @@ and `adb install` with `adb -s SERIAL install`, using the serial from the first 
 
 - **WRITE_SECURE_SETTINGS** lets ADB Tile change protected system settings, including
   wireless debugging. Grant it only to an APK you trust. This requires ADB.
-- **POST_NOTIFICATIONS** lets the app show the address and port in a silent notification.
-  Tap it to open the session controls.
+- **POST_NOTIFICATIONS** lets the app show the address, port and Auto-off countdown in a silent notification.
+  Tap it to open the session controls or expand it and tap **Turn off**.
 - **ACCESS_LOCAL_NETWORK** lets the app discover the wireless debugging port.
   **Skip this command on Android versions below API 37.** Check the device API level
   with `adb shell getprop ro.build.version.sdk`.
@@ -59,7 +59,10 @@ Open **ADB Tile**, tap **Quick Settings** and approve adding **Wireless ADB**.
 Tap the tile to toggle debugging or long-press to open the app. On Android 17 the robot
 bounces on supporting devices with animations enabled. Older versions show the resting icons.
 
-Tap **Turn on** and approve any remaining notification or local network prompts.
+If wireless debugging is already on, open ADB Tile to see **Debugging on** and the
+phone’s IP address and port. Sessions started in Developer options have no Auto-off timer.
+
+To start a session with Auto-off, tap **Turn on** and approve any remaining notification or local network prompts.
 Approve the Wi-Fi network and pair your computer in Developer options if necessary.
 If the app still has no port after 10 seconds, check your Wi-Fi connection and tap
 **Restart debugging** to start a fresh session.
