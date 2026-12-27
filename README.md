@@ -39,7 +39,7 @@ the phone to your computer and approve the prompt. If the phone APK is already
 installed, skip the installation command.
 
 ```sh
-adb install -r phone-release.apk
+adb install -r adbtile-1.2.0-phone-release.apk
 ```
 
 Grant the permissions for the phone release. Run the last line only on API 37 or newer.
@@ -104,7 +104,7 @@ your computer. If the watch APK is already installed, skip the installation comm
 Replace the filename with the name of the watch APK you downloaded.
 
 ```sh
-adb install -r adbtile-1.1.0-release.apk
+adb install -r adbtile-1.2.0-release.apk
 ```
 
 Grant the permissions for the watch release. Run the last line only on API 37 or newer.
