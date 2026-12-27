@@ -22,8 +22,8 @@ android {
         // Wear OS 5. The foreground service type and the mDNS and transition APIs need API 34.
         minSdk = 34
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
     }
 
     signingConfigs {
