@@ -86,11 +86,15 @@ when you start working, and tap it again when you're done.
   has connected before, adb usually finds the watch by itself.
 - **Tap it again to turn it off.** Wi-Fi is released, so the watch goes back to talking to your
   phone over Bluetooth only.
-- **If you forget, it turns itself off.** After five minutes without wireless ADB activity,
-  the session ends and Wi-Fi is released. The **Auto-off** countdown below the port shows
-  the time left. The watch checks for traffic every 30 seconds. Activity such as installs,
-  shell commands or logcat can reset the countdown to five minutes. The timer only appears
-  for sessions managed by ADB Tile.
+- **Auto-off ends the session and releases Wi-Fi after five minutes.** Opening the
+  watch app or viewing the tile also picks up wireless debugging enabled in Developer
+  options. Reopening the app or tile doesn't restart the countdown.
+- **Optional activity detection** lets ADB work extend the timer. With usage access,
+  the watch checks incoming Wi-Fi traffic for Android's shell UID every 30 seconds and
+  at the deadline. Ordinary app uploads and an idle connection don't extend the timer.
+  This is an estimate. Other shell traffic can count, and Android may delay counters
+  or alarm delivery. Without usage access, the five-minute limit applies even while
+  debugging.
 - If debugging gets turned off some other way, like in Developer options or by Wi-Fi dropping,
   the tile notices and updates.
 
@@ -115,11 +119,19 @@ adb shell pm grant xyz.draumaz.adbtile android.permission.POST_NOTIFICATIONS
 adb shell pm grant xyz.draumaz.adbtile android.permission.ACCESS_LOCAL_NETWORK
 ```
 
+To let active debugging extend the timer, optionally grant **Usage access** on the
+watch. This is a broad Android permission. ADB Tile only queries Wi-Fi counters for the
+shell UID during managed sessions. Use `default` in place of `allow` to revoke the grant.
+
+```sh
+adb shell cmd appops set xyz.draumaz.adbtile GET_USAGE_STATS allow
+```
+
 To build from source, run `./gradlew :app:assembleRelease` and use
 `app/build/outputs/apk/release/app-release.apk`.
 
-Then open **ADB Tile** on the watch once, add the **Wireless debugging** tile, and turn wireless
-debugging off in Developer options. From then on, the tile does it.
+Open **ADB Tile** on the watch once, then add the **Wireless debugging** tile.
+If debugging is already on, check that the countdown appears.
 
 Release builds are signed with the key in `keystore.properties` at the repo root (gitignored);
 without one, `assembleRelease` makes an unsigned APK. Debug builds install as

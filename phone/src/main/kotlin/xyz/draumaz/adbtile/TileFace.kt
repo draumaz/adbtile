@@ -1,5 +1,9 @@
 package xyz.draumaz.adbtile
 
+import xyz.draumaz.adbtile.DebugSessionService.Phase
+
+internal fun tileActive(ready: Boolean, phase: Phase) = ready && phase == Phase.ON
+
 /** Keep the current animation intact while discovery is updating the subtitle. */
 internal data class TileFace(val active: Boolean, val subtitle: String) {
     enum class Update { SKIP, STILL, BOUNCE }

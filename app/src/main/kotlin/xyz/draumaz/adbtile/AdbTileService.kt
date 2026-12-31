@@ -2,6 +2,7 @@ package xyz.draumaz.adbtile
 
 import android.content.Context
 import android.content.Intent
+import android.database.ContentObserver
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -28,6 +29,7 @@ import androidx.wear.protolayout.material3.ColorScheme
 import androidx.wear.protolayout.material3.MaterialScope
 import androidx.wear.protolayout.material3.materialScope
 import androidx.wear.protolayout.types.LayoutColor
+import androidx.wear.tiles.EventBuilders
 import androidx.wear.tiles.RequestBuilders
 import androidx.wear.tiles.TileBuilders
 import androidx.wear.tiles.TileService
@@ -39,27 +41,59 @@ class AdbTileService : TileService() {
 
     private val main = Handler(Looper.getMainLooper())
 
+    private val settingsObserver = object : ContentObserver(main) {
+        override fun onChange(selfChange: Boolean) {
+            Adb.forgetWifiAddress()
+            Adb.refreshTile(this@AdbTileService)
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        contentResolver.registerContentObserver(Adb.wirelessUri, false, settingsObserver)
+    }
+
+    override fun onDestroy() {
+        contentResolver.unregisterContentObserver(settingsObserver)
+        super.onDestroy()
+    }
+
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun onTileEnterEvent(event: EventBuilders.TileEnterEvent) = refreshOnEnter()
+
+    override fun onRecentInteractionEventsAsync(
+        events: List<EventBuilders.TileInteractionEvent>,
+    ): ListenableFuture<Void> {
+        if (events.lastOrNull()?.eventType == EventBuilders.TileInteractionEvent.ENTER) refreshOnEnter()
+        return super.onRecentInteractionEventsAsync(events)
+    }
+
+    private fun refreshOnEnter() {
+        Adb.forgetWifiAddress()
+        DebugSessionService.resumeIfNeeded(this)
+        // A delivered layout is not proof that Wear OS replaced its cached frame.
+        lastSignature = null
+        Adb.refreshTile(this)
+    }
+
     override fun onTileRequest(requestParams: RequestBuilders.TileRequest): ListenableFuture<TileBuilders.Tile> =
         CallbackToFutureAdapter.getFuture { completer ->
-            // The toggle button only exists when the app has its permission, so a tap on it can
-            // be acted on straight away. Buzz before anything else, deciding from what the tile
-            // was showing when it was tapped: no system calls between the tap and the buzz.
-            val tapped = requestParams.currentState.lastClickableId == CLICK_TOGGLE
-            // (After the app restarts, it doesn't know what the tile shows; read the real state.)
-            val shown = lastPhase ?: DebugSessionService.displayPhase(this)
-            val turningOn = tapped && shown == Phase.OFF
+            // A cached face may predate a change in Developer options.
+            val current = DebugSessionService.displayPhase(this)
+            val command = TileCommand.requested(requestParams.currentState.lastClickableId, current)
+                ?.takeIf { Adb.canWrite(this) }
+            val tapped = command != null
+            val turningOn = command == TileCommand.START
             if (tapped) Haptics.toggle(this, turningOn)
 
             // Draw where it's going right away; the service only redraws when it gets there.
             val phase = when {
-                !tapped -> DebugSessionService.displayPhase(this)
+                !tapped -> current
                 turningOn -> Phase.CONNECTING
                 else -> Phase.OFF
             }
 
             val previous = lastPhase
-            lastPhase = phase
-            lastSignature = signature(this, phase)
             val motion = when {
                 tapped && turningOn -> Motion.TAPPED_ON
                 tapped -> Motion.TAPPED_OFF
@@ -72,18 +106,59 @@ class AdbTileService : TileService() {
             val root = materialScope(this, device, allowDynamicTheme = true, defaultColorScheme = FALLBACK) {
                 layout(phase, motion, minOf(device.screenWidthDp, device.screenHeightDp).toFloat())
             }
-            completer.set(
+            val validity = tileValidityMs(phase, SystemClock.elapsedRealtime(),
+                DebugSessionService.connectDeadline, DebugSessionService.idleTimer?.deadlineElapsed)
+            val timeline = if (validity == null) TimelineBuilders.Timeline.fromLayoutElement(root)
+                else boundedTimeline(root, validity)
+            val rendered = signature(this, phase)
+            val delivered = completer.set(
                 TileBuilders.Tile.Builder()
                     .setResourcesVersion(RESOURCES_VERSION)
                     // The service redraws the tile when the state changes; this is a backstop.
-                    .setFreshnessIntervalMillis(5 * 60_000L)
-                    .setTileTimeline(TimelineBuilders.Timeline.fromLayoutElement(root))
+                    .setFreshnessIntervalMillis(if (phase == Phase.OFF) 5 * 60_000L else 60_000L)
+                    .setTileTimeline(timeline)
                     .build(),
             )
+            if (delivered) {
+                lastPhase = phase
+                lastSignature = rendered
+            }
             // Start or stop only once the new layout is on its way, so the animation isn't held up.
-            if (tapped) main.post { toggle(turningOn) } else main.post { Haptics.warmUp(this) }
+            if (tapped) main.post {
+                toggle(turningOn)
+                // Even a refused foreground start may never produce a service callback.
+                main.postDelayed({
+                    if (lastSignature == rendered && !turningOn) lastSignature = null
+                    Adb.refreshTile(applicationContext)
+                }, 1_500L)
+            } else main.post {
+                if (current == Phase.ON) DebugSessionService.resumeIfNeeded(this)
+                Haptics.warmUp(this)
+            }
             "AdbTileService.onTileRequest"
         }
+
+    /** A cached animation must expire even if the service process dies before posting a redraw. */
+    private fun boundedTimeline(root: LayoutElementBuilders.LayoutElement, duration: Long): TimelineBuilders.Timeline {
+        val refresh = LayoutElementBuilders.Box.Builder()
+            .setWidth(expand()).setHeight(expand())
+            .setModifiers(ModifiersBuilders.Modifiers.Builder().setClickable(
+                ModifiersBuilders.Clickable.Builder().setId("refresh")
+                    .setOnClick(ActionBuilders.LoadAction.Builder().build()).build(),
+            ).build())
+            .addContent(label("Tap to refresh", 18f, FALLBACK.onSurface, 160f))
+            .build()
+        val now = System.currentTimeMillis()
+        val timeline = TimelineBuilders.Timeline.Builder()
+        if (duration > 0) {
+            timeline.addTimelineEntry(TimelineBuilders.TimelineEntry.Builder()
+                .setValidity(TimelineBuilders.TimeInterval.Builder()
+                    .setStartMillis(now).setEndMillis(now + duration).build())
+                .setLayout(LayoutElementBuilders.Layout.Builder().setRoot(root).build()).build())
+        }
+        return timeline.addTimelineEntry(TimelineBuilders.TimelineEntry.Builder()
+            .setLayout(LayoutElementBuilders.Layout.Builder().setRoot(refresh).build()).build()).build()
+    }
 
     /**
      * The tile host keeps this process bound while the tile is on screen, so Android lets it
@@ -95,7 +170,8 @@ class AdbTileService : TileService() {
         } catch (e: Exception) {
             Log.w(TAG, "Couldn't toggle from the tile, using the activity: $e")
             runCatching {
-                startActivity(Intent(this, ToggleActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                startActivity(Intent(this, ToggleActivity::class.java)
+                    .putExtra(ToggleActivity.TURN_ON, turningOn).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
         }
     }
@@ -132,7 +208,7 @@ class AdbTileService : TileService() {
         val timer = if (active) DebugSessionService.idleTimer else null
         val title = when {
             !ready -> "Tap to set up"
-            active -> Adb.wifiAddress(ctx) ?: "On"
+            active -> Adb.wifiAddress(ctx) ?: "No Wi-Fi"
             phase == Phase.CONNECTING -> "Connecting…"
             else -> "Off"
         }
@@ -155,7 +231,12 @@ class AdbTileService : TileService() {
             .addContent(label(title, (if (active) 18f else 21f) * font, colorScheme.onSurface,
                 width = screenDp * 0.89f, shift = titleShift))
         if (active) {
-            val port = Adb.tlsPort?.let { "Port $it" } ?: if (timer != null) "Finding port…" else "On"
+            val port = when {
+                Adb.wifiAddress(ctx) == null -> "Waiting for Wi-Fi"
+                Adb.tlsPort != null -> "Port ${Adb.tlsPort}"
+                !Adb.canDiscover(ctx) || DebugSessionService.portSearchStarted == null -> "Port unknown"
+                else -> "Finding port…"
+            }
             stack.addContent(label(port, 14f * font, colorScheme.tertiary, width = screenDp * 0.75f))
             if (timer != null) {
                 stack.addContent(gap(4f))
@@ -237,12 +318,12 @@ class AdbTileService : TileService() {
     }
 
     private fun MaterialScope.scallop(phase: Phase, ready: Boolean, motion: Motion, sizeDp: Float, centerShift: Float): LayoutElementBuilders.LayoutElement {
-        val on = phase == Phase.ON
+        val on = phase == Phase.ON && Adb.wifiAddress(this@AdbTileService) != null
         val muted = colorScheme.surfaceContainerHigh.staticArgb
         val accent = colorScheme.primary.staticArgb
         val ink = colorScheme.onPrimary.staticArgb
         val fillColor = when {
-            !ready || phase == Phase.OFF -> muted
+            !ready || phase == Phase.OFF || (phase == Phase.ON && !on) -> muted
             on -> accent
             else -> colorScheme.primaryContainer.staticArgb
         }
@@ -290,7 +371,7 @@ class AdbTileService : TileService() {
 
         val click = if (ready) {
             ModifiersBuilders.Clickable.Builder()
-                .setId(CLICK_TOGGLE)
+                .setId(if (phase == Phase.OFF) TileCommand.START.id else TileCommand.STOP.id)
                 .setOnClick(ActionBuilders.LoadAction.Builder().build())
                 .build()
         } else {
@@ -376,7 +457,6 @@ class AdbTileService : TileService() {
     companion object {
         private const val TAG = "AdbTile"
         private const val RESOURCES_VERSION = "3"
-        private const val CLICK_TOGGLE = "toggle"
         private const val CLICK_SETUP = "setup"
         private const val RES_ADB = "adb"
         private const val RES_SCALLOP_FILLED = "scallop_filled"
@@ -402,7 +482,7 @@ class AdbTileService : TileService() {
             val state = "$phase|${Adb.canWrite(ctx)}"
             if (phase != Phase.ON) return state
             val deadline = DebugSessionService.idleTimer?.deadlineElapsed
-            return "$state|${Adb.wifiAddress(ctx)}:${Adb.tlsPort}|$deadline"
+            return "$state|${Adb.wifiAddress(ctx)}:${Adb.tlsPort}|$deadline|${Adb.canDiscover(ctx)}|${DebugSessionService.portSearchStarted}"
         }
 
         /** True if the tile would look different from what it's showing now. */

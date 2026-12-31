@@ -34,7 +34,7 @@ private object WearTileUpdates {
                 runCatching { TileService.getUpdater(app).requestUpdate(AdbTileService::class.java) }
                 // A host can coalesce a request with the previous frame. Retry only
                 // until onTileRequest acknowledges the latest session signature.
-                if (DebugSessionService.phase == DebugSessionService.Phase.ON && retries > 0) {
+                if (retries > 0) {
                     pendingUpdate = this
                     main.postDelayed(this, if (retries-- == 2) 2_000L else 5_000L)
                 }

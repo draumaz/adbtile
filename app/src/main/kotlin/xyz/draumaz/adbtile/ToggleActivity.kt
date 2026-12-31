@@ -10,14 +10,21 @@ import android.os.Bundle
  * drawing anything.
  */
 class ToggleActivity : Activity() {
+    companion object {
+        const val TURN_ON = "turn_on"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        when {
-            !Adb.canWrite(this) -> startActivity(Intent(this, MainActivity::class.java))
-            DebugSessionService.displayPhase(this) == DebugSessionService.Phase.OFF ->
-                DebugSessionService.start(this)
-            else -> DebugSessionService.stop(this)
+        val start = intent.getBooleanExtra(TURN_ON, false)
+        val off = DebugSessionService.displayPhase(this) == DebugSessionService.Phase.OFF
+        if (!Adb.canWrite(this)) startActivity(Intent(this, MainActivity::class.java))
+        else if (start == off) {
+            runCatching {
+                if (start) DebugSessionService.start(this) else DebugSessionService.stop(this)
+            }.onFailure { android.util.Log.w("AdbTile", "Tile action failed", it) }
         }
+        Adb.refreshTile(this)
         finish()
         overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
     }

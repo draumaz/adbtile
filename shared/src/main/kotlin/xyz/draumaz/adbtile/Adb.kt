@@ -69,7 +69,7 @@ object Adb {
      */
     fun wifiAddress(ctx: Context): String? {
         val now = SystemClock.uptimeMillis()
-        if (now - cachedAt < ADDRESS_TTL_MS) return cachedAddress
+        if (cachedAt != 0L && now - cachedAt < ADDRESS_TTL_MS) return cachedAddress
         cachedAddress = lookUpWifiAddress(ctx)
         cachedAt = now
         return cachedAddress

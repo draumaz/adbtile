@@ -29,6 +29,7 @@ class PortFinder(private val ctx: Context, private val onChange: (Int?) -> Unit)
     var currentPort: Int? = null
         private set
     private var previousPort: Int? = null
+    private var retryDelay = RETRY_MS
     private var running = false
     private var startedAt = 0L
     private var discovery: NsdManager.DiscoveryListener? = null
@@ -45,13 +46,15 @@ class PortFinder(private val ctx: Context, private val onChange: (Int?) -> Unit)
             // again. Re-resolve from scratch, including after the stale window.
             watches.keys.toList().forEach(::dropWatch)
             startDiscovery()
-            main.postDelayed(this, RETRY_MS)
+            retryDelay = (retryDelay * 2).coerceAtMost(60_000L)
+            main.postDelayed(this, retryDelay)
         }
     }
 
     fun start(previousPort: Int? = null) {
         if (running) return
         running = true
+        retryDelay = RETRY_MS
         this.previousPort = previousPort
         startedAt = SystemClock.uptimeMillis()
         startDiscovery()
@@ -126,7 +129,7 @@ class PortFinder(private val ctx: Context, private val onChange: (Int?) -> Unit)
         // say "no address", and that would turn away the right answer.
         val mine = Adb.wifiAddresses(ctx)
         if (addresses.none { it.substringBefore('%') in mine }) {
-            if (ours != name) dropWatch(name) // another device's adbd
+            if (ours == name) lost(name) else dropWatch(name)
             return
         }
         ours = name

@@ -27,4 +27,14 @@ class IdleTimerTest {
         assertEquals(deadline, timer.deadlineEpochSeconds(212_345, 1_202_345))
         assertEquals(98, timer.remainingSeconds(212_345))
     }
+
+    @Test fun transientTrustPromptDoesNotEndConnectionAttempt() {
+        val deadline = 30_000L
+        assertEquals(500L, connectionWaitMs(100, deadline, 100))
+        assertEquals(1_000L, connectionWaitMs(350, deadline, null))
+        assertEquals(500L, connectionWaitMs(12_000, deadline, 12_000))
+        assertEquals(0L, connectionWaitMs(12_500, deadline, 12_000))
+        assertEquals(100L, connectionWaitMs(29_900, deadline, null))
+        assertEquals(0L, connectionWaitMs(30_000, deadline, null))
+    }
 }

@@ -15,9 +15,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.style.TextAlign
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
 import androidx.wear.compose.foundation.lazy.rememberScalingLazyListState
 import androidx.wear.compose.material3.AppScaffold
@@ -27,11 +30,7 @@ import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.Text
-import kotlinx.coroutines.delay
 import xyz.draumaz.adbtile.DebugSessionService.Phase
-
-/** Android 17's local network permission; not in this SDK's Manifest.permission yet. */
-private const val ACCESS_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
 
 /** Setup and status. Day to day, the tile does everything. */
 class MainActivity : ComponentActivity() {
@@ -39,7 +38,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // The "debugging is on" reminder is a notification, and finding adbd's port is a
         // local-network lookup. Ask for both once.
-        val wanted = listOf(Manifest.permission.POST_NOTIFICATIONS, ACCESS_LOCAL_NETWORK)
+        val wanted = listOfNotNull(
+            Manifest.permission.POST_NOTIFICATIONS,
+            Adb.LAN.takeIf { !Adb.canDiscover(this) },
+        )
             .filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (wanted.isNotEmpty()) requestPermissions(wanted.toTypedArray(), 1)
         setContent {
@@ -58,21 +60,30 @@ private fun StatusScreen() {
     var remaining by remember { mutableStateOf<Int?>(null) }
     var endpoint by remember { mutableStateOf<String?>(null) }
 
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { ready = Adb.canWrite(ctx) }
-    // Poll while open: the state changes from the service and from Settings.
-    LaunchedEffect(Unit) {
-        while (true) {
-            phase = DebugSessionService.displayPhase(ctx)
-            endpoint = if (phase == Phase.ON) Adb.endpoint(ctx) else null
-            remaining = DebugSessionService.idleTimer?.remainingSeconds(SystemClock.elapsedRealtime())
-            delay(1_000)
+    val owner = LocalLifecycleOwner.current
+    val observation = remember(ctx) { SessionObservation(ctx) }
+    var usageAccess by remember { mutableStateOf(false) }
+    LaunchedEffect(owner, observation) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            observation.monitor {
+                ready = Adb.canWrite(ctx)
+                usageAccess = hasUsageAccess(ctx)
+                phase = observation.phase
+                endpoint = if (phase == Phase.ON) Adb.wifiAddress(ctx)?.let { ip ->
+                    observation.port?.let { "$ip:$it" } ?: ip
+                } else null
+                remaining = DebugSessionService.idleTimer?.remainingSeconds(SystemClock.elapsedRealtime())
+            }
         }
     }
 
-    val listState = rememberScalingLazyListState()
+    val listState = rememberScalingLazyListState(
+        initialCenterItemIndex = 2,
+        initialCenterItemScrollOffset = with(LocalDensity.current) { -10.dp.roundToPx() },
+    )
     ScreenScaffold(scrollState = listState) { padding ->
-        ScalingLazyColumn(state = listState, contentPadding = padding) {
-            item { ListHeader { Text("Wireless debugging") } }
+        ScalingLazyColumn(modifier = Modifier.fillMaxWidth(), state = listState, contentPadding = padding) {
+            item { ListHeader { Text("Wireless ADB") } }
 
             if (!ready) {
                 item {
@@ -104,7 +115,7 @@ private fun StatusScreen() {
                     when (phase) {
                         Phase.ON -> "On" + (endpoint?.let { " at $it" } ?: "")
                         Phase.CONNECTING -> "Connecting to Wi-Fi…"
-                        Phase.OFF -> "Off. Wi-Fi stays off for adb."
+                        Phase.OFF -> "Off"
                     },
                     textAlign = TextAlign.Center,
                     style = MaterialTheme.typography.bodyMedium,
@@ -117,26 +128,31 @@ private fun StatusScreen() {
                             color = MaterialTheme.colorScheme.primary)
                     }
                 }
-                item {
-                    Text(
-                        "Turns off automatically after 5 minutes with no ADB activity.",
-                        textAlign = TextAlign.Center,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
             }
             item {
                 if (phase == Phase.OFF) {
                     Button(
                         onClick = { DebugSessionService.start(ctx); phase = Phase.CONNECTING },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Turn on") },
+                        modifier = Modifier.fillMaxWidth(0.78f),
+                        label = { Text("Turn on", Modifier.fillMaxWidth(), textAlign = TextAlign.Center) },
                     )
                 } else {
                     FilledTonalButton(
-                        onClick = { DebugSessionService.stop(ctx); phase = Phase.OFF },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Turn off") },
+                        onClick = { observation.forget(); DebugSessionService.stop(ctx); phase = Phase.OFF },
+                        modifier = Modifier.fillMaxWidth(0.78f),
+                        label = { Text(if (phase == Phase.CONNECTING) "Cancel" else "Turn off",
+                            Modifier.fillMaxWidth(), textAlign = TextAlign.Center) },
+                    )
+                }
+            }
+            if (phase == Phase.ON && remaining != null) {
+                item {
+                    Text(
+                        if (usageAccess) "ADB activity restarts the timer."
+                        else "Fixed 5-minute limit. Allow usage access to extend it with ADB activity.",
+                        modifier = Modifier.fillMaxWidth(0.8f),
+                        textAlign = TextAlign.Center,
+                        style = MaterialTheme.typography.bodySmall,
                     )
                 }
             }

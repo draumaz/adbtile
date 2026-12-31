@@ -88,8 +88,8 @@ abstract class GenerateRobotIcons : DefaultTask() {
             val name = if (active) "qs_on" else "qs_off"
             val heights = listOf(0.0, 0.4, 0.9, 1.0, 0.54, -0.22, -0.72, -0.93, -0.76, -0.35, 0.12, 0.36, 0.25, 0.06, -0.09, -0.05, 0.0)
             val frames = heights.mapIndexed { index, squash ->
-                val t = (index / 7.0).coerceAtMost(1.0)
-                val fill = if (active) t else 1 - t
+                // SystemUI may cache any frame when the shade closes mid-bounce.
+                val fill = if (active) 1.0 else 0.0
                 val y = if (active) squash else -squash
                 val id = "${name}_$index"
                 dir.resolve("$id.xml").writeText(

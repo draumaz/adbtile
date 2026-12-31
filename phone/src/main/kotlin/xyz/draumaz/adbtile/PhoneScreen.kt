@@ -126,8 +126,8 @@ internal fun PhoneScreen(
 
 @Composable
 private fun Hero(state: PhoneState, action: () -> Unit) {
-    val on = state.externalSession || state.endpoint != null
-    val connecting = state.ready && (state.phase == Phase.CONNECTING || state.looking && !state.stalled)
+    val on = state.phase == Phase.ON
+    val connecting = state.ready && state.phase == Phase.CONNECTING
     val tint by animateColorAsState(when { on -> Mint; state.ready && state.phase != Phase.OFF -> Peach; else -> Violet })
     val pop = remember { Animatable(1f) }
     LaunchedEffect(state.phase) {
@@ -141,8 +141,6 @@ private fun Hero(state: PhoneState, action: () -> Unit) {
         on -> "Debugging on"
         !state.ready -> "One-time setup"
         connecting -> "Connecting…"
-        state.stalled -> "No ADB port"
-        state.phase == Phase.ON -> "Port unknown"
         else -> "Debugging off"
     }
     val label = when {

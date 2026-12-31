@@ -12,12 +12,11 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
-import android.net.TrafficStats
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.os.Process
 import android.os.SystemClock
+import androidx.core.content.edit
 import android.util.Log
 import android.widget.RemoteViews
 import android.widget.Toast
@@ -29,7 +28,7 @@ import androidx.core.app.NotificationCompat
  * Wear OS keeps Wi-Fi off while the phone is connected over Bluetooth, and wireless debugging
  * turns itself off when Wi-Fi drops. So this service asks for Wi-Fi, turns debugging on once
  * Wi-Fi is up, and holds the request until debugging is turned off again. While on, it turns
- * debugging off after five minutes without ADB activity (see idlePoll). Wear OS shows its own
+ * debugging off after five minutes without ADB activity (see IdleWatcher). Wear OS shows its own
  * "Wireless debugging connected" notification, so this one sits on a minimal-importance channel:
  * Tapping the compact notification opens the session controls.
  */
@@ -39,6 +38,7 @@ class DebugSessionService : Service() {
 
     companion object {
         private const val ACTION_START = "xyz.draumaz.adbtile.START"
+        private const val ACTION_RESUME = "xyz.draumaz.adbtile.RESUME"
         private const val ACTION_RESTART = "xyz.draumaz.adbtile.RESTART"
         private const val ACTION_STOP = "xyz.draumaz.adbtile.STOP"
         private const val CHANNEL = "session_quiet"
@@ -46,7 +46,9 @@ class DebugSessionService : Service() {
         private const val NOTIFICATION_ID = 1
         // Rapid off/on can race the previous adbd listener shutting down.
         private var lastStop = -2_000L
-        private const val CONNECT_TIMEOUT_MS = 30_000L
+        internal const val CONNECT_TIMEOUT_MS = 30_000L
+        internal var connectDeadline: Long? = null
+            private set
         private const val TAG = "AdbTile"
         @Volatile
         internal var idleTimer: IdleTimer? = null
@@ -55,10 +57,6 @@ class DebugSessionService : Service() {
         internal var portSearchStarted: Long? = null
             private set
 
-        private const val IDLE_POLL_MS = 30_000L
-        /** Outbound Wi-Fi bytes in one poll interval that count as ADB activity. */
-        private const val IDLE_TX_THRESHOLD_BYTES = 1_024L
-
         /** Read by the tile and the app. Reset to OFF if the process dies. */
         @Volatile
         var phase = Phase.OFF
@@ -66,6 +64,20 @@ class DebugSessionService : Service() {
 
         fun start(ctx: Context) {
             ctx.startForegroundService(Intent(ctx, DebugSessionService::class.java).setAction(ACTION_START))
+        }
+
+        /** Observation must never turn a session back on after an intervening stop. */
+        fun resumeIfNeeded(ctx: Context) {
+            val recover = phase == Phase.OFF && Adb.shouldResumeAfterUpdate(ctx)
+            val gainedDiscovery = phase == Phase.ON && portSearchStarted == null && Adb.canDiscover(ctx)
+            if (recover || gainedDiscovery) resume(ctx)
+        }
+
+        fun resume(ctx: Context) {
+            if (!Adb.canWrite(ctx) || !Adb.isWirelessOn(ctx)) return
+            runCatching {
+                ctx.startForegroundService(Intent(ctx, DebugSessionService::class.java).setAction(ACTION_RESUME))
+            }.onFailure { Log.w(TAG, "Cannot resume debugging here", it) }
         }
 
         fun restart(ctx: Context) {
@@ -97,9 +109,8 @@ class DebugSessionService : Service() {
     private var wifiCallback: ConnectivityManager.NetworkCallback? = null
     private var observing = false
     private var wifiNetwork: Network? = null
-    private var lastTxBytes: Long? = null
-    private var lastOwnTxBytes: Long? = null
-    private var lastIface: String? = null
+    private var watcher: IdleWatcher? = null
+    private val session by lazy { getSharedPreferences("deadline", MODE_PRIVATE) }
     private val portFinder by lazy {
         PortFinder(this) { port ->
             Adb.tlsPort = port
@@ -112,75 +123,29 @@ class DebugSessionService : Service() {
         override fun onChange(selfChange: Boolean) = onSettingChanged()
     }
 
-    private val giveUp = Runnable {
-        if (phase == Phase.CONNECTING) {
-            Toast.makeText(this, "Couldn't turn on wireless debugging. Is Wi-Fi available?", Toast.LENGTH_LONG).show()
-            Adb.setWireless(this, false)
-            shutDown()
-        }
-    }
+    // Android briefly reports "on" before opening the trust prompt. Keep the Wi-Fi
+    // request until approval, cancellation or timeout, even if the tile has gone away.
+    private var enabledSince: Long? = null
+    private val checkConnection = Runnable { onSettingChanged() }
 
-    /**
-     * While ON, samples outbound Wi-Fi bytes every [IDLE_POLL_MS]. A sample over
-     * [IDLE_TX_THRESHOLD_BYTES] (excluding this app's own TX) is ADB activity; after
-     * [IDLE_SECONDS] seconds without one, wireless debugging is turned off, like ACTION_STOP.
-     * Runs and reschedules only on the main handler, so no other synchronisation is needed.
-     */
-    private val idlePoll = object : Runnable {
-        override fun run() {
-            if (phase != Phase.ON) {
-                idleTimer = null
-                return
-            }
-            val now = SystemClock.elapsedRealtime()
-            sampleIdleTx()?.let { (iface, tx, ownTx) ->
-                val prevTx = lastTxBytes
-                val prevOwn = lastOwnTxBytes
-                // First sample, a new interface, or a counter reset: re-baseline, no credit.
-                if (lastIface == iface && prevTx != null && prevOwn != null && tx >= prevTx) {
-                    val delta = (tx - prevTx - (ownTx - prevOwn).coerceAtLeast(0L)).coerceAtLeast(0L)
-                    Log.d(TAG, "Wi-Fi TX since last idle poll: $delta bytes")
-                    if (delta > IDLE_TX_THRESHOLD_BYTES) {
-                        idleTimer = IdleTimer(now)
-                        updateNotification()
-                        Adb.refreshTile(this@DebugSessionService)
-                    }
-                }
-                lastIface = iface
-                lastTxBytes = tx
-                lastOwnTxBytes = ownTx
-            }
-            if (now >= (idleTimer?.deadlineElapsed ?: return)) {
-                Log.i(TAG, "No ADB activity for 5 minutes; turning off wireless debugging")
-                Toast.makeText(this@DebugSessionService, "Turned off wireless debugging (no ADB activity for 5 minutes)", Toast.LENGTH_LONG).show()
-                Adb.setWireless(this@DebugSessionService, false)
-                shutDown()
-                return
-            }
-            handler.postDelayed(this, IDLE_POLL_MS)
-        }
-    }
-
-    /** Starts the idle watcher once per ON session; re-entry does not extend the grace period. */
     private fun startIdleWatcher() {
-        if (idleTimer != null) return
-        idleTimer = IdleTimer(SystemClock.elapsedRealtime())
-        sampleIdleTx()?.let { (iface, tx, ownTx) ->
-            lastIface = iface
-            lastTxBytes = tx
-            lastOwnTxBytes = ownTx
-        }
-        Log.i(TAG, "Watching for ADB activity; will turn off after 5 minutes without it")
-        handler.postDelayed(idlePoll, IDLE_POLL_MS)
-    }
-
-    /** (interface, TX bytes, own-UID TX bytes), or null when Wi-Fi counters are unavailable. */
-    private fun sampleIdleTx(): Triple<String, Long, Long>? {
-        val iface = wifiNetwork?.let { cm.getLinkProperties(it)?.interfaceName } ?: return null
-        val tx = TrafficStats.getTxBytes(iface)
-        if (tx < 0L) return null // TrafficStats.UNSUPPORTED
-        val own = TrafficStats.getUidTxBytes(Process.myUid())
-        return Triple(iface, tx, if (own < 0L) 0L else own)
+        if (watcher != null) return
+        val now = SystemClock.elapsedRealtime()
+        val boot = android.provider.Settings.Global.getInt(contentResolver, "boot_count", -1)
+        val saved = session.getLong("start", -1L)
+        val initial = restoredTimer(now, saved, session.getInt("boot", -1), boot)
+        watcher = IdleWatcher(this, handler, onTimer = { timer ->
+            idleTimer = timer
+            session.edit { putLong("start", timer.startedElapsed); putInt("boot", boot) }
+            updateNotification()
+            Adb.refreshTile(this)
+        }, expire = {
+            if (Adb.isWirelessOn(this) && Adb.setWireless(this, false)) {
+                Log.i(TAG, "Idle deadline reached, turned off wireless debugging")
+                Toast.makeText(this, "Wireless debugging turned off by Auto-off", Toast.LENGTH_LONG).show()
+            }
+            shutDown()
+        }).also { it.start(initial) }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -200,29 +165,54 @@ class DebugSessionService : Service() {
                 Adb.setWireless(this, false)
                 shutDown()
             }
-            else -> begin() // ACTION_START, or a restart by the system
+            ACTION_START -> begin()
+            else -> begin(resumeOnly = true)
         }
-        return START_NOT_STICKY
+        return if (phase == Phase.OFF) START_NOT_STICKY else START_STICKY
     }
 
-    private fun begin() {
-        if (!Adb.canWrite(this)) {
-            shutDown()
-            return
-        }
-        val alreadyOn = Adb.isWirelessOn(this)
-        phase = if (alreadyOn) Phase.ON else Phase.CONNECTING
-        startForeground(NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-
+    private fun begin(resumeOnly: Boolean = false) {
         if (!observing) {
             contentResolver.registerContentObserver(Adb.wirelessUri, false, settingObserver)
             observing = true
         }
-        if (wifiCallback == null) requestWifi()
+        val alreadyOn = Adb.isWirelessOn(this)
+        val wasConnecting = phase == Phase.CONNECTING
+        phase = if (alreadyOn) Phase.ON else Phase.CONNECTING
+        // Even a cancelled foreground start must be promoted before stopSelf. Android can
+        // revoke the setting between the trust dialog opening and delivery of ACTION_RESUME.
+        startForeground(NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        if (!Adb.canWrite(this)) {
+            shutDown()
+            return
+        }
+        if (resumeOnly && !alreadyOn) {
+            if (!wasConnecting) shutDown()
+            return
+        }
+        if (!alreadyOn) session.edit { clear() }
+        handler.removeCallbacks(checkConnection)
+        connectDeadline = when {
+            alreadyOn -> null
+            wasConnecting && connectDeadline != null -> connectDeadline
+            else -> SystemClock.elapsedRealtime() + CONNECT_TIMEOUT_MS
+        }
+
+        if (wifiCallback == null) {
+            try {
+                requestWifi()
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "Could not request Wi-Fi", e)
+                if (!alreadyOn) {
+                    shutDown()
+                    return
+                }
+            }
+        }
         if (alreadyOn) {
             startPortSearch()
             startIdleWatcher()
-        } else handler.postDelayed(giveUp, CONNECT_TIMEOUT_MS)
+        } else handler.post(checkConnection)
         Adb.refreshTile(this)
     }
 
@@ -244,6 +234,11 @@ class DebugSessionService : Service() {
                 handler.post {
                     if (wifiCallback !== this) return@post
                     wifiNetwork = network
+                    if (phase == Phase.ON) {
+                        startPortSearch()
+                        Adb.refreshTile(this@DebugSessionService)
+                        return@post
+                    }
                     if (phase != Phase.CONNECTING) return@post
                     val pause = (lastStop + 1_200L - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
                     handler.postDelayed({
@@ -260,12 +255,32 @@ class DebugSessionService : Service() {
                 }
             }
 
+            override fun onLost(network: Network) {
+                handler.post {
+                    if (wifiCallback !== this || wifiNetwork != network) return@post
+                    wifiNetwork = null
+                    Adb.forgetWifiAddress()
+                    if (phase == Phase.ON) {
+                        if (!Adb.isWirelessOn(this@DebugSessionService)) {
+                            shutDown()
+                            return@post
+                        }
+                        portFinder.stop()
+                        portSearchStarted = null
+                        Adb.tlsPort = null
+                        updateNotification()
+                        Adb.refreshTile(this@DebugSessionService)
+                    }
+                }
+            }
+
             override fun onLinkPropertiesChanged(network: Network, lp: android.net.LinkProperties) {
                 Adb.forgetWifiAddress()
                 handler.post {
-                    if (wifiCallback !== this) return@post
-                    wifiNetwork = network
+                    // A late link update must not resurrect a network after onLost.
+                    if (wifiCallback !== this || wifiNetwork != network) return@post
                     if (phase == Phase.ON) {
+                        startPortSearch()
                         updateNotification()
                         Adb.refreshTile(this@DebugSessionService)
                     }
@@ -279,31 +294,44 @@ class DebugSessionService : Service() {
     private fun onSettingChanged() {
         if (!observing) return
         val on = Adb.isWirelessOn(this)
-        when {
-            on && phase != Phase.ON -> {
-                phase = Phase.ON
-                handler.removeCallbacks(giveUp)
-                updateNotification()
-                // adbd advertises its port a moment after the setting flips.
-                startPortSearch()
-                startIdleWatcher()
+        if (phase == Phase.CONNECTING) {
+            handler.removeCallbacks(checkConnection)
+            val now = SystemClock.elapsedRealtime()
+            enabledSince = if (on) enabledSince ?: now else null
+            val wait = connectionWaitMs(now, connectDeadline ?: return, enabledSince)
+            when {
+                wait > 0 -> handler.postDelayed(checkConnection, wait)
+                on -> {
+                    phase = Phase.ON
+                    connectDeadline = null
+                    enabledSince = null
+                    startPortSearch()
+                    startIdleWatcher()
+                }
+                else -> {
+                    Toast.makeText(this, "Couldn't turn on wireless debugging. Is Wi-Fi available?", Toast.LENGTH_LONG).show()
+                    shutDown()
+                }
             }
-            // Turned off in Settings, or by the system when Wi-Fi went away.
-            !on && phase == Phase.ON -> shutDown()
-            // While connecting, the system may flip it back off (untrusted network); keep
-            // waiting until the user answers or the timeout gives up.
+            return
+        }
+        if (!on && phase == Phase.ON) {
+            shutDown()
+            return
         }
         Adb.refreshTile(this)
     }
 
     private fun clearSession() {
         lastStop = SystemClock.elapsedRealtime()
-        handler.removeCallbacksAndMessages(null) // also cancels idlePoll
+        handler.removeCallbacksAndMessages(null)
         idleTimer = null
+        enabledSince = null
+        connectDeadline = null
         wifiNetwork = null
-        lastTxBytes = null
-        lastOwnTxBytes = null
-        lastIface = null
+        watcher?.stop()
+        watcher = null
+        session.edit { clear() }
         portSearchStarted = null
         Adb.tlsPort?.let { Adb.previousPort = it }
         portFinder.stop()
@@ -359,7 +387,7 @@ class DebugSessionService : Service() {
             .apply {
                 // System UI owns the ticking clock. Rebind only when the endpoint or deadline changes.
                 val timer = idleTimer
-                if (phase == Phase.ON && timer != null && Adb.tlsPort != null && endpoint != null) {
+                if (phase == Phase.ON && timer != null) {
                     val countdown = RemoteViews(packageName, R.layout.notification_countdown).apply {
                         setChronometerCountDown(R.id.session_countdown, true)
                         setChronometer(R.id.session_countdown, timer.deadlineElapsed, "$title (%s)", true)

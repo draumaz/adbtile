@@ -11,6 +11,8 @@
         tools:ignore="ProtectedPermissions" />
     <!-- Asks for Wi-Fi while debugging is on. Wireless debugging switches itself off without it. -->
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <!-- Optional Wi-Fi accounting for the shell UID during managed sessions. -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Finding adbd's port over mDNS: the system's mDNS service requires both of these. -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -49,7 +51,7 @@
         <activity
             android:name=".ToggleActivity"
             android:excludeFromRecents="true"
-            android:exported="true"
+            android:exported="false"
             android:noHistory="true"
             android:taskAffinity=""
             android:theme="@style/Theme.AdbTile.Invisible" />

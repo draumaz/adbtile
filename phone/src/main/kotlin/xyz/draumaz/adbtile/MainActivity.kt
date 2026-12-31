@@ -21,12 +21,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import kotlinx.coroutines.delay
 import xyz.draumaz.adbtile.DebugSessionService.Phase
-
-// Some devices hide adb_wifi_enabled from apps even though adbd is advertising over Wi-Fi.
-internal fun observedPhase(phase: Phase, localPort: Int?): Phase =
-    if (phase == Phase.OFF && localPort != null) Phase.ON else phase
 
 internal data class PhoneState(
     val ready: Boolean,
@@ -55,11 +50,10 @@ class MainActivity : ComponentActivity() {
     }
     private fun granted(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
-    private var probeUntil = 0L
-    private val externalFinder by lazy { PortFinder(this) { Adb.forgetWifiAddress() } }
+    private val observation by lazy { SessionObservation(this) }
 
     private fun snapshot(): PhoneState {
-        val phase = observedPhase(DebugSessionService.displayPhase(this), externalFinder.currentPort)
+        val phase = observation.phase
         val on = phase == Phase.ON
         return PhoneState(
             Adb.canWrite(this), phase,
@@ -67,7 +61,7 @@ class MainActivity : ComponentActivity() {
             when {
                 !on -> null
                 DebugSessionService.idleTimer != null -> Adb.tlsPort
-                else -> externalFinder.currentPort
+                else -> observation.port
             },
             if (on) DebugSessionService.idleTimer?.remainingSeconds(SystemClock.elapsedRealtime()) else null,
             Adb.canDiscover(this),
@@ -84,36 +78,9 @@ class MainActivity : ComponentActivity() {
             var tileAdded by remember { mutableStateOf(tiles.getBoolean("added", false)) }
             LaunchedEffect(Unit) {
                 lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                    // A package update can leave the setting on without a running service.
-                    // Resume only sessions previously started from this app.
-                    val resume = DebugSessionService.phase == Phase.OFF &&
-                        Adb.shouldResumeAfterUpdate(this@MainActivity)
-                    val discoveryGranted = DebugSessionService.phase == Phase.ON &&
-                        DebugSessionService.portSearchStarted == null && Adb.canDiscover(this@MainActivity)
-                    if ((resume || discoveryGranted) && Adb.canWrite(this@MainActivity) &&
-                        Adb.isWirelessOn(this@MainActivity)
-                    ) {
-                        DebugSessionService.start(this@MainActivity)
-                    }
-                    Adb.forgetWifiAddress()
-                    // Allow one mDNS retry on open, then stop searching if debugging is off.
-                    probeUntil = SystemClock.elapsedRealtime() + 16_000L
-                    try {
-                        while (true) {
-                            state = snapshot()
-                            // Observe an existing session without starting the Auto-off service.
-                            val probing = state.phase == Phase.OFF && SystemClock.elapsedRealtime() < probeUntil
-                            if ((state.externalSession || probing) && state.discoveryAllowed) {
-                                externalFinder.start(Adb.previousPort)
-                            } else {
-                                externalFinder.stop()
-                                probeUntil = 0L
-                            }
-                            tileAdded = tiles.getBoolean("added", false)
-                            delay(if (state.phase == Phase.CONNECTING) 250 else 1000)
-                        }
-                    } finally {
-                        externalFinder.stop()
+                    observation.monitor {
+                        state = snapshot()
+                        tileAdded = tiles.getBoolean("added", false)
                     }
                 }
             }
@@ -122,10 +89,8 @@ class MainActivity : ComponentActivity() {
                 grantCommand = Adb.grantCommand(this),
                 tileAdded = tileAdded,
                 onToggle = {
-                    val start = state.phase == Phase.OFF
-                    probeUntil = 0L
-                    externalFinder.currentPort?.let { Adb.previousPort = it }
-                    externalFinder.stop()
+                    val start = observation.phase == Phase.OFF
+                    observation.forget()
                     Haptics.toggle(this, start)
                     if (start) {
                         if (requestOptionalPermissions()) return@PhoneScreen
